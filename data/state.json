@@ -10,22 +10,16 @@
     "target_temp": 25
   },
   "telemetry": {
-    "temperature": 27.3,
-    "humidity": 65.2,
-    "rssi": -63,
-    "last_seen": "2026-10-17T11:48:45Z"
-  },
-  "display": {
-    "online": true,
-    "last_seen": "2026-10-17T11:48:45Z",
-    "ip_address": "192.168.1.147",
-    "rssi": -63,
-    "uptime_sec": 241,
-    "device_name": "ESP32_ST7796_Touchscreen"
+    "temperature": 28.7,
+    "humidity": 65.1,
+    "rssi": -70,
+    "uptime_sec": 8,
+    "last_seen": "2026-11-27T17:44:31Z",
+    "ip_address": "192.168.1.116"
   },
   "meta": {
-    "version": "1.1.0",
-    "updated_by": "display_heartbeat",
-    "updated_at": "2026-10-17T11:48:45Z"
+    "version": "1.0.0",
+    "updated_by": "ESP32_Device",
+    "updated_at": "2026-11-27T17:44:31Z"
   }
 }
