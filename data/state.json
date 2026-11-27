@@ -10,10 +10,10 @@
     "target_temp": 25
   },
   "telemetry": {
-    "temperature": 27.5,
-    "humidity": 61.3,
+    "temperature": 26.8,
+    "humidity": 64.7,
     "rssi": -61,
-    "uptime_sec": 270,
+    "uptime_sec": 315,
     "last_seen": "2026-09-17T00:00:00Z",
     "ip_address": "192.168.1.116"
   },
