@@ -5,21 +5,21 @@
     "relay3": false,
     "relay4": false,
     "led": false,
-    "test_relays": true,
+    "test_relays": false,
     "mode": "auto",
     "target_temp": 25
   },
   "telemetry": {
-    "temperature": 28.8,
-    "humidity": 63.2,
-    "rssi": -63,
-    "uptime_sec": 182,
-    "last_seen": "2026-11-27T18:36:13Z",
+    "temperature": 26.6,
+    "humidity": 67.6,
+    "rssi": -61,
+    "uptime_sec": 244,
+    "last_seen": "2026-11-27T18:37:15Z",
     "ip_address": "192.168.1.116"
   },
   "meta": {
     "version": "1.0.0",
-    "updated_by": "web_dashboard",
-    "updated_at": "2026-11-27T18:36:33.043Z"
+    "updated_by": "ESP32_Device",
+    "updated_at": "2026-11-27T18:37:15Z"
   }
 }
