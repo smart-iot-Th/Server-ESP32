@@ -5,8 +5,8 @@
     "relay3": false,
     "relay4": false,
     "led": false,
-    "test_relays": true,
-    "mode": "standby",
+    "test_relays": false,
+    "mode": "auto",
     "target_temp": 25
   },
   "telemetry": {
@@ -20,6 +20,6 @@
   "meta": {
     "version": "1.0.0",
     "updated_by": "web_dashboard",
-    "updated_at": "2026-11-27T17:53:37.590Z"
+    "updated_at": "2026-11-27T17:53:45.355Z"
   }
 }
