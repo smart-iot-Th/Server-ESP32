@@ -6,7 +6,7 @@
     "relay4": false,
     "led": false,
     "test_relays": false,
-    "mode": "manual",
+    "mode": "auto",
     "target_temp": 25
   },
   "telemetry": {
@@ -25,6 +25,6 @@
   "meta": {
     "version": "1.1.0",
     "updated_by": "SmartPowerWebApp",
-    "updated_at": "2026-11-28T19:50:34.785Z"
+    "updated_at": "2026-11-28T19:50:39.490Z"
   }
 }
