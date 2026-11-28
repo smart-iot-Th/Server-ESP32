@@ -10,16 +10,21 @@
     "target_temp": 25
   },
   "telemetry": {
-    "temperature": 27.6,
-    "humidity": 60.3,
+    "voltage": 0.0,
+    "current": 0.000,
+    "power": 0.0,
+    "energy": 0.000,
+    "frequency": 0.0,
+    "pf": 0.00,
+    "pzem_valid": false,
     "rssi": -68,
-    "uptime_sec": 5,
-    "last_seen": "2026-09-17T00:00:00Z",
+    "uptime_sec": 10,
+    "last_seen": "2026-11-28T19:36:38Z",
     "ip_address": "192.168.1.116"
   },
   "meta": {
-    "version": "1.0.0",
-    "updated_by": "ESP32_Device",
-    "updated_at": "2026-09-17T00:00:00Z"
+    "version": "1.1.0",
+    "updated_by": "ESP32_Relay_Device",
+    "updated_at": "2026-11-28T19:36:38Z"
   }
 }
