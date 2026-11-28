@@ -1,7 +1,7 @@
 {
   "commands": {
     "relay1": false,
-    "relay2": false,
+    "relay2": true,
     "relay3": false,
     "relay4": false,
     "led": false,
@@ -20,6 +20,6 @@
   "meta": {
     "version": "1.0.0",
     "updated_by": "web_dashboard",
-    "updated_at": "2026-11-28T19:28:31.769Z"
+    "updated_at": "2026-11-28T19:28:56.511Z"
   }
 }
