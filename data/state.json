@@ -3,7 +3,7 @@
     "relay1": false,
     "relay2": false,
     "relay3": false,
-    "relay4": true,
+    "relay4": false,
     "led": false,
     "test_relays": false,
     "mode": "manual",
@@ -20,6 +20,6 @@
   "meta": {
     "version": "1.1.0",
     "updated_by": "SmartPowerWebApp",
-    "updated_at": "2026-11-28T18:53:34.719Z"
+    "updated_at": "2026-11-28T18:53:36.417Z"
   }
 }
