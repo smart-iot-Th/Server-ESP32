@@ -151,3 +151,26 @@ Server ESP32/
   - **ESP32 Push Telemetry**: ทุก 30 วินาที (~120 requests/ชั่วโมง)
   - **Dashboard Polling**: ทุก 10 วินาที (~360 requests/ชั่วโมง)
 - ยอดรวมทั้งหมดประมาณ **~840 requests/ชั่วโมง** ซึ่งอยู่ต่ำกว่าขีดจำกัด 5,000 ครั้งอย่างปลอดภัย ใช้งานได้ต่อเนื่องตลอด 24 ชั่วโมง
+
+---
+
+## 🗄️ การทำงานร่วมกับ ESP32-S3 IoT Data Server (`http://192.168.1.200`)
+
+ระบบรองรับสถาปัตยกรรม **Remote Relay ➔ GitHub Cloud ➔ Local ESP32-S3 Server** ทำให้บอร์ดรีเลย์สามารถวางไว้นอกสถานที่หรือต่อเน็ตมือถือได้โดยไม่ต้องอยู่ Wi-Fi วงเดียวกับเซิร์ฟเวอร์:
+
+```mermaid
+flowchart LR
+    Relay["บอร์ด ESP32 Relay + PZEM-004T\n(อยู่นอกสถานที่ / ต่อเน็ตมือถือ)"]
+    Cloud["GitHub Cloud\n(data/state.json)"]
+    S3["บอร์ด ESP32-S3 Server\n(วางไว้ที่หอพัก 192.168.1.200)"]
+
+    Relay -->|1. ส่งค่าขึ้น GitHub ตามปกติ| Cloud
+    Cloud -->|2. ESP32-S3 ดึงค่าใหม่ลงมาเก็บอัตโนมัติ| S3
+```
+
+1. **ฝั่งบอร์ดรีเลย์ (`esp32_github_client`)**:
+   - ตั้งค่า `ENABLE_S3_LOCAL_SERVER false` ใน `config.h` เพื่อส่งค่าไฟฟ้าจาก **PZEM-004T** (`voltage`, `current`, `power`, `energy`, `frequency`, `pf`) และสถานะรีเลย์ 4 ช่องขึ้น `GitHub Cloud (data/state.json)` อย่างเดียวโดยไม่เสียเวลารอเชื่อมต่อวงแลน
+2. **ฝั่งบอร์ด ESP32-S3 Server (`http://192.168.1.200`)**:
+   - ทำหน้าที่ดึง `data/state.json` จาก GitHub Cloud ลงมาบันทึกลง LittleFS อัตโนมัติเมื่อมีค่าใหม่ และรันหน้า Web App (`http://192.168.1.200/relay.html`) ตลอด 24 ชั่วโมง
+3. **แท็บดูประวัติย้อนหลัง (History Log) บน Web App**:
+   - ดึงข้อมูลจาก `/api/v1/recent`, `/api/v1/files`, `/api/v1/export` มาแสดงตาราง กราฟแนวโน้มกำลังไฟฟ้า/แรงดัน และส่งออก CSV ได้ทันที

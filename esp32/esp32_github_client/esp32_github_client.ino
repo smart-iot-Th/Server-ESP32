@@ -13,6 +13,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <PZEM004T.h>
 #include <mbedtls/base64.h>
 #include <time.h>
 #include <esp_task_wdt.h>
@@ -28,12 +29,48 @@
   #include "config.example.h"
 #endif
 
+// ขาเชื่อมต่อ PZEM-004T (RX=18 ต่อเข้า TX ของ PZEM, TX=19 ต่อเข้า RX ของ PZEM)
+#ifndef PZEM_RX_PIN
+  #define PZEM_RX_PIN 18
+#endif
+#ifndef PZEM_TX_PIN
+  #define PZEM_TX_PIN 19
+#endif
+
+PZEM004T pzem(SoftSerial, PZEM_RX_PIN, PZEM_TX_PIN);
+
+// ค่าเริ่มต้นสำรองสำหรับเซิร์ฟเวอร์เก็บข้อมูล ESP32-S3 ในวงแลน (ค่าเริ่มต้น false เพื่อให้ส่งขึ้น GitHub อย่างเดียวเมื่ออยู่นอกสถานที่)
+#ifndef ENABLE_S3_LOCAL_SERVER
+  #define ENABLE_S3_LOCAL_SERVER false
+#endif
+#ifndef S3_SERVER_URL
+  #define S3_SERVER_URL "http://192.168.1.200"
+#endif
+#ifndef S3_API_KEY
+  #define S3_API_KEY "s3iot-e2c5b36126e00bb2"
+#endif
+#ifndef S3_DEVICE_ID
+  #define S3_DEVICE_ID "esp32-relay-x4"
+#endif
+
 // ตัวแปรจัดเก็บสถานะ
 String currentFileSha = "";
 String cachedDisplayJson = "";
 String cachedCommandsJson = "";
 unsigned long lastPollTime = 0;
 unsigned long lastTelemetryTime = 0;
+unsigned long lastPzemTime = 0;
+unsigned long s3SeqCounter = 0;
+bool isFirstCommandFetch = true;
+
+// ค่าที่อ่านได้ล่าสุดจากเซนเซอร์วัดพลังงานไฟฟ้า PZEM-004T
+float pzemVoltage = 0.0f;
+float pzemCurrent = 0.0f;
+float pzemPower = 0.0f;
+float pzemEnergy = 0.0f;
+float pzemFrequency = 0.0f;
+float pzemPf = 0.0f;
+bool pzemValid = false;
 
 // สถานะคำสั่งปัจจุบัน
 bool stateRelay1 = false;
@@ -109,6 +146,119 @@ String getIsoTimestamp() {
   char buf[30];
   strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
   return String(buf);
+}
+
+// =============================================================================
+// อ่านค่าจากเซนเซอร์ PZEM-004T (RX=18, TX=19)
+// =============================================================================
+void initPzemSensor() {
+  pzem.setLogOutput(&Serial);
+  Serial.println(F("Start testing PZEM-004T on ESP32 (RX=18, TX=19)"));
+
+  uint8_t address = 0;
+  if (pzem.readAddress(address)) {
+    Serial.print(F("Detected custom address: 0x"));
+    Serial.println(address, HEX);
+  } else {
+    Serial.print(F("Address read failed: "));
+    Serial.println(PZEM004T::errorToString(pzem.getLastError()));
+  }
+}
+
+bool pollPzemMeasurements(bool waitForFrame = false) {
+  bool updated = pzem.update();
+  if (!updated && waitForFrame) {
+    unsigned long startWait = millis();
+    while (!updated && (millis() - startWait < 350)) {
+      delay(5);
+      updated = pzem.update();
+    }
+  }
+
+  if (updated) {
+    const PZEM004T::Measurements data = pzem.getData();
+    pzemVoltage   = isnan(data.voltage)   ? 0.0f : data.voltage;
+    pzemCurrent   = isnan(data.current)   ? 0.0f : data.current;
+    pzemPower     = isnan(data.power)     ? 0.0f : data.power;
+    pzemEnergy    = isnan(data.energy)    ? 0.0f : data.energy;
+    pzemFrequency = isnan(data.frequency) ? 0.0f : data.frequency;
+    pzemPf        = isnan(data.pf)        ? 0.0f : data.pf;
+    pzemValid     = true;
+
+    Serial.println(F("\n--- PZEM measurements ---"));
+    Serial.print(F("Voltage     : ")); Serial.print(data.voltage, 1);   Serial.println(F(" V"));
+    Serial.print(F("Current     : ")); Serial.print(data.current, 3);   Serial.println(F(" A"));
+    Serial.print(F("Power       : ")); Serial.print(data.power, 1);     Serial.println(F(" W"));
+    Serial.print(F("Energy      : ")); Serial.print(data.energy, 3);    Serial.println(F(" kWh"));
+    Serial.print(F("Frequency   : ")); Serial.print(data.frequency, 1); Serial.println(F(" Hz"));
+    Serial.print(F("Power factor: ")); Serial.println(data.pf, 2);
+    return true;
+  } else if (waitForFrame) {
+    Serial.print(F("Read failed: "));
+    Serial.println(PZEM004T::errorToString(pzem.getLastError()));
+  }
+  return false;
+}
+
+// =============================================================================
+// ส่งข้อมูลบันทึกเข้าเซิร์ฟเวอร์โลคอล ESP32-S3 (http://192.168.1.200/api/v1/ingest)
+// =============================================================================
+bool pushToS3LocalServer(const char* eventType) {
+  if (!ENABLE_S3_LOCAL_SERVER) return false;
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (strlen(S3_SERVER_URL) == 0) return false;
+
+  s3SeqCounter++;
+
+  #if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument s3Doc;
+  #else
+    DynamicJsonDocument s3Doc(512);
+  #endif
+
+  s3Doc["dev"] = S3_DEVICE_ID;
+  s3Doc["seq"] = s3SeqCounter;
+  JsonObject data = s3Doc["data"].to<JsonObject>();
+  data["event"] = eventType;
+  data["voltage"] = serialized(String(pzemVoltage, 1));
+  data["current"] = serialized(String(pzemCurrent, 3));
+  data["power"] = serialized(String(pzemPower, 1));
+  data["energy"] = serialized(String(pzemEnergy, 3));
+  data["frequency"] = serialized(String(pzemFrequency, 1));
+  data["pf"] = serialized(String(pzemPf, 2));
+  data["relay1"] = stateRelay1;
+  data["relay2"] = stateRelay2;
+  data["relay3"] = stateRelay3;
+  data["relay4"] = stateRelay4;
+  data["led"] = stateLed;
+  data["mode"] = stateMode;
+  data["rssi"] = WiFi.RSSI();
+
+  String body;
+  serializeJson(s3Doc, body);
+
+  WiFiClient lanClient;
+  HTTPClient http;
+  String ingestUrl = String(S3_SERVER_URL) + "/api/v1/ingest";
+
+  http.setConnectTimeout(1200);
+  http.setTimeout(1500);
+  if (!http.begin(lanClient, ingestUrl)) {
+    return false;
+  }
+
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-API-Key", S3_API_KEY);
+
+  int code = http.POST(body);
+  bool ok = (code >= 200 && code < 300);
+  if (ok) {
+    Serial.printf("[ESP32-S3] บันทึกข้อมูล (%s, seq #%lu) ลง %s สำเร็จ\n", eventType, s3SeqCounter, S3_SERVER_URL);
+  } else {
+    Serial.printf("[ESP32-S3] ส่งข้อมูลไป %s ไม่สำเร็จ (HTTP %d)\n", S3_SERVER_URL, code);
+  }
+  http.end();
+  return ok;
 }
 
 // =============================================================================
@@ -245,9 +395,20 @@ void connectWiFi() {
     Serial.println("\n[WiFi] เชื่อมต่อสำเร็จ!");
     Serial.printf("[WiFi] IP Address: %s | RSSI: %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
-    // ซิงค์เวลาจาก NTP Server
+    // ซิงค์เวลาจาก NTP Server และรอสั้นๆ เพื่อให้ Timestamp แรกถูกต้อง
     configTime(0, 0, ntpServer1, ntpServer2);
-    Serial.println("[NTP] กำลังซิงค์เวลามาตรฐาน...");
+    Serial.print("[NTP] กำลังซิงค์เวลามาตรฐาน");
+    struct tm timeinfo;
+    int ntpTries = 0;
+    while (!getLocalTime(&timeinfo, 250) && ntpTries < 16) {
+      Serial.print(".");
+      ntpTries++;
+    }
+    if (ntpTries < 16) {
+      Serial.println(" สำเร็จ!");
+    } else {
+      Serial.println(" รอซิงค์ในรอบถัดไป");
+    }
 
     // กระพริบ 3 ครั้งสั้นๆ แสดงว่าเชื่อมต่อ Wi-Fi สำเร็จสมบูรณ์แล้ว
     for (int i = 0; i < 3; i++) {
@@ -330,6 +491,12 @@ void fetchCommandsFromGitHub() {
 
       DeserializationError stateError = deserializeJson(stateDoc, decodedJson);
       if (!stateError) {
+        bool prevR1 = stateRelay1;
+        bool prevR2 = stateRelay2;
+        bool prevR3 = stateRelay3;
+        bool prevR4 = stateRelay4;
+        bool prevLed = stateLed;
+
         // อ่านคำสั่งจาก JSON
         stateRelay1 = stateDoc["commands"]["relay1"] | false;
         stateRelay2 = stateDoc["commands"]["relay2"] | false;
@@ -339,6 +506,13 @@ void fetchCommandsFromGitHub() {
         stateTestRelays = stateDoc["commands"]["test_relays"] | false;
         stateMode = stateDoc["commands"]["mode"] | "manual";
         stateTargetTemp = stateDoc["commands"]["target_temp"] | 25.0;
+
+        bool stateChanged = !isFirstCommandFetch && (
+          prevR1 != stateRelay1 || prevR2 != stateRelay2 ||
+          prevR3 != stateRelay3 || prevR4 != stateRelay4 ||
+          prevLed != stateLed || stateTestRelays
+        );
+        isFirstCommandFetch = false;
 
         // แคชโครงสร้างคำสั่ง commands ทั้งหมดไว้เพื่อไม่ให้สูญหายหรือถูกเขียนทับตอนส่ง Telemetry
         if (stateDoc["commands"].is<JsonObject>()) {
@@ -363,11 +537,15 @@ void fetchCommandsFromGitHub() {
 
         // หากมีคำสั่งทดสอบรีเลย์ ให้รันฟังก์ชัน Self-Test
         if (stateTestRelays) {
+          pushToS3LocalServer("relay_self_test");
           runRelaySelfTest();
           stateTestRelays = false;
         } else {
           // ส่งออกไปยังขาฮาร์ดแวร์ทันที
           applyHardwareOutputs();
+          if (stateChanged) {
+            pushToS3LocalServer("relay_state_change");
+          }
         }
       } else {
         Serial.printf("[JSON] แปลง State JSON ล้มเหลว: %s\n", stateError.c_str());
@@ -395,9 +573,8 @@ void pushTelemetryToGitHub() {
     if (currentFileSha.length() == 0) return;
   }
 
-  // อ่านค่าจากเซนเซอร์หรือจำลองค่า (กรณีไม่ได้ต่อ DHT)
-  float simulatedTemp = 26.5 + (random(0, 30) / 10.0);
-  float simulatedHum = 60.0 + (random(0, 80) / 10.0);
+  // อ่านค่าล่าสุดจากเซนเซอร์ PZEM-004T ก่อนส่งขึ้น GitHub
+  pollPzemMeasurements(true);
   int currentRssi = WiFi.RSSI();
   unsigned long uptimeSec = millis() / 1000;
   String nowIso = getIsoTimestamp();
@@ -436,10 +613,15 @@ void pushTelemetryToGitHub() {
     commands["target_temp"] = stateTargetTemp;
   }
 
-  // ข้อมูล Telemetry ล่าสุด
+  // ข้อมูล Telemetry ล่าสุดจาก PZEM-004T (Voltage, Current, Power, Energy, Frequency, PF)
   JsonObject telemetry = rootDoc["telemetry"].to<JsonObject>();
-  telemetry["temperature"] = simulatedTemp;
-  telemetry["humidity"] = simulatedHum;
+  telemetry["voltage"] = serialized(String(pzemVoltage, 1));
+  telemetry["current"] = serialized(String(pzemCurrent, 3));
+  telemetry["power"] = serialized(String(pzemPower, 1));
+  telemetry["energy"] = serialized(String(pzemEnergy, 3));
+  telemetry["frequency"] = serialized(String(pzemFrequency, 1));
+  telemetry["pf"] = serialized(String(pzemPf, 2));
+  telemetry["pzem_valid"] = pzemValid;
   telemetry["rssi"] = currentRssi;
   telemetry["uptime_sec"] = uptimeSec;
   telemetry["last_seen"] = nowIso;
@@ -525,10 +707,13 @@ void pushTelemetryToGitHub() {
 
     Serial.println("[GitHub] ส่ง Telemetry สำเร็จ!");
     Serial.printf("  > New Commit SHA: %s\n", currentFileSha.substring(0, 7).c_str());
-    Serial.printf("  > Temp: %.1f °C | Hum: %.1f%% | RSSI: %d dBm | Uptime: %lus\n", 
-                  simulatedTemp, simulatedHum, currentRssi, uptimeSec);
+    Serial.printf("  > PZEM: %.1fV | %.3fA | %.1fW | %.3fkWh | %.1fHz | PF:%.2f | RSSI: %ddBm | Uptime: %lus\n",
+                  pzemVoltage, pzemCurrent, pzemPower, pzemEnergy, pzemFrequency, pzemPf, currentRssi, uptimeSec);
   } else {
     Serial.printf("[GitHub] ส่งข้อมูลไม่สำเร็จ HTTP Code: %d\n", httpCode);
+    if (httpCode > 0) {
+      Serial.println(http.getString());
+    }
     if (httpCode == 409) {
       Serial.println("[GitHub] เกิด Conflict! จะทำการดึงข้อมูล SHA ล่าสุดในรอบถัดไป");
       currentFileSha = ""; // รีเซ็ตเพื่อดึง SHA ใหม่
@@ -536,6 +721,9 @@ void pushTelemetryToGitHub() {
   }
 
   http.end();
+
+  // ส่งข้อมูล Telemetry & สถานะรีเลย์เก็บลง ESP32-S3 Data Server ในวงแลนด้วย
+  pushToS3LocalServer("telemetry");
 }
 
 // =============================================================================
@@ -573,8 +761,9 @@ void setup() {
   Serial.println("   ESP32 GitHub Cloud Client เริ่มทำงาน    ");
   Serial.println("==========================================");
 
-  // 4. ติดตั้งฮาร์ดแวร์รีเลย์และ GPIO 0 Pullup
+  // 4. ติดตั้งฮาร์ดแวร์รีเลย์, GPIO 0 Pullup และเซนเซอร์วัดพลังงาน PZEM-004T
   setupHardware();
+  initPzemSensor();
 
   // 5. ติดตั้งระบบ Watchdog Timer ป้องกันค้าง
   initWatchdog();
@@ -617,17 +806,46 @@ void loop() {
     }
   }
 
-  // ตรวจสอบและเชื่อมต่อ WiFi ซ้ำหากหลุด (แบบ Non-blocking ไม่ทำให้การทำงานอื่นหยุดชะงัก)
+  // ตรวจสอบและเชื่อมต่อ WiFi ซ้ำหากหลุด
   if (WiFi.status() != WL_CONNECTED) {
     static unsigned long lastWifiReconnect = 0;
-    if (millis() - lastWifiReconnect >= 4000) {
+    if (millis() - lastWifiReconnect >= 10000) {
       lastWifiReconnect = millis();
       Serial.println("[WiFi] หลุดการเชื่อมต่อ กำลังเชื่อมต่อใหม่อัตโนมัติ...");
-      WiFi.reconnect();
+      connectWiFi();
     }
   }
 
   unsigned long currentMillis = millis();
+
+  // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T อย่างต่อเนื่อง (แสดงผลทุก 2 วินาทีเมื่อมีเฟรมข้อมูลใหม่)
+  if (pzem.update()) {
+    const PZEM004T::Measurements data = pzem.getData();
+    pzemVoltage   = isnan(data.voltage)   ? 0.0f : data.voltage;
+    pzemCurrent   = isnan(data.current)   ? 0.0f : data.current;
+    pzemPower     = isnan(data.power)     ? 0.0f : data.power;
+    pzemEnergy    = isnan(data.energy)    ? 0.0f : data.energy;
+    pzemFrequency = isnan(data.frequency) ? 0.0f : data.frequency;
+    pzemPf        = isnan(data.pf)        ? 0.0f : data.pf;
+    pzemValid     = true;
+
+    if (currentMillis - lastPzemTime >= 2000) {
+      lastPzemTime = currentMillis;
+      Serial.println(F("\n--- PZEM measurements ---"));
+      Serial.print(F("Voltage     : ")); Serial.print(data.voltage, 1);   Serial.println(F(" V"));
+      Serial.print(F("Current     : ")); Serial.print(data.current, 3);   Serial.println(F(" A"));
+      Serial.print(F("Power       : ")); Serial.print(data.power, 1);     Serial.println(F(" W"));
+      Serial.print(F("Energy      : ")); Serial.print(data.energy, 3);    Serial.println(F(" kWh"));
+      Serial.print(F("Frequency   : ")); Serial.print(data.frequency, 1); Serial.println(F(" Hz"));
+      Serial.print(F("Power factor: ")); Serial.println(data.pf, 2);
+    }
+  } else if (currentMillis - lastPzemTime >= 2000) {
+    lastPzemTime = currentMillis;
+    if (!pzem.isBusy()) {
+      Serial.print(F("Read failed: "));
+      Serial.println(PZEM004T::errorToString(pzem.getLastError()));
+    }
+  }
 
   // รอบดึงคำสั่ง (Polling Commands)
   if (currentMillis - lastPollTime >= POLL_COMMANDS_INTERVAL_MS) {

@@ -32,6 +32,14 @@
 #define CLOUD_HEARTBEAT_INTERVAL_MS 30000 // ส่ง Heartbeat จอภาพทุก 30 วินาที
 #define MUTATION_HOLD_TIME_MS       4000  // Cooldown Protection Guard: ล็อกสถานะ 4 วินาที ป้องกันข้อมูลเก่าจาก Cloud มาเขียนทับ
 
+// -------------------------------------------------------------
+// การตั้งค่าเซิร์ฟเวอร์เก็บข้อมูลโลคอล ESP32-S3 (Local LAN Data Server)
+// -------------------------------------------------------------
+#define ENABLE_S3_LOCAL_SERVER      false
+#define S3_SERVER_URL               "http://192.168.1.200"
+#define S3_API_KEY                  "s3iot-e2c5b36126e00bb2"
+#define S3_DEVICE_ID                "esp32-lvgl-touch"
+
 // FreeRTOS Mutex สำหรับจัดการความปลอดภัยเธรดระหว่าง GUI (Core 1) และ Network (Core 0)
 extern SemaphoreHandle_t lvgl_mutex;
 

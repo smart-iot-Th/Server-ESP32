@@ -8,11 +8,26 @@
 #include <time.h>
 
 // -------------------------------------------------------------
-// ตัวแปรและสถานะสำหรับ GitHub Synchronization
+// ตัวแปรและสถานะสำหรับ GitHub Synchronization & ESP32-S3 Server
 // -------------------------------------------------------------
+#ifndef ENABLE_S3_LOCAL_SERVER
+  #define ENABLE_S3_LOCAL_SERVER true
+#endif
+#ifndef S3_SERVER_URL
+  #define S3_SERVER_URL "http://192.168.1.200"
+#endif
+#ifndef S3_API_KEY
+  #define S3_API_KEY "s3iot-e2c5b36126e00bb2"
+#endif
+#ifndef S3_DEVICE_ID
+  #define S3_DEVICE_ID "esp32-lvgl-touch"
+#endif
+
 inline String lvglFileSha = "";
+inline String cachedRelayTelemetryJson = "";
 inline unsigned long lastCloudPollTime = 0;
 inline unsigned long lastCloudHeartbeatTime = 0;
+inline unsigned long lvglS3Seq = 0;
 
 // ประกาศตัวแปร Global ที่แชร์กับ config.h
 bool is_syncing_from_cloud = false;
@@ -179,10 +194,12 @@ inline bool fetchCloudCommands() {
           cloud_target_temp = stateDoc["commands"]["target_temp"] | cloud_target_temp;
         }
 
-        // อ่านค่าอุณหภูมิและความชื้นจากบอร์ดรีเลย์เพื่อไปแสดงที่ Weather
+        // อ่านค่าอุณหภูมิและความชื้นจากบอร์ดรีเลย์เพื่อไปแสดงที่ Weather และแคชก้อน telemetry เดิมไว้ไม่ให้เขียนทับ
         if (stateDoc["telemetry"].is<JsonObject>()) {
           cloud_temp = stateDoc["telemetry"]["temperature"] | cloud_temp;
           cloud_hum = stateDoc["telemetry"]["humidity"] | cloud_hum;
+          cachedRelayTelemetryJson = "";
+          serializeJson(stateDoc["telemetry"], cachedRelayTelemetryJson);
         }
 
         // ตรวจสอบว่ามีการเปลี่ยนแปลงคำสั่งจากภายนอกหรือไม่ พร้อมระบบ Cooldown Hold Guard
@@ -289,6 +306,51 @@ inline bool sendCloudLedCommand(bool targetState) {
 }
 
 // -------------------------------------------------------------
+// ฟังก์ชันส่งบันทึกเหตุการณ์เข้า ESP32-S3 Data Server ในวงแลน (Core 0)
+// -------------------------------------------------------------
+inline bool pushEventToS3LocalServer(const char* eventType, const String& actionName) {
+  if (!ENABLE_S3_LOCAL_SERVER) return false;
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (strlen(S3_SERVER_URL) == 0) return false;
+
+  lvglS3Seq++;
+
+  #if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument s3Doc;
+  #else
+    DynamicJsonDocument s3Doc(512);
+  #endif
+
+  s3Doc["dev"] = S3_DEVICE_ID;
+  s3Doc["seq"] = lvglS3Seq;
+  JsonObject data = s3Doc["data"].to<JsonObject>();
+  data["event"] = eventType;
+  if (actionName.length() > 0) data["action"] = actionName;
+  data["relay1"] = relay_states[0];
+  data["relay2"] = relay_states[1];
+  data["relay3"] = relay_states[2];
+  data["relay4"] = relay_states[3];
+  data["led"] = led_state;
+  data["rssi"] = WiFi.RSSI();
+
+  String body;
+  serializeJson(s3Doc, body);
+
+  WiFiClient lanClient;
+  HTTPClient http;
+  String ingestUrl = String(S3_SERVER_URL) + "/api/v1/ingest";
+  http.setConnectTimeout(1200);
+  http.setTimeout(1500);
+  if (!http.begin(lanClient, ingestUrl)) return false;
+
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-API-Key", S3_API_KEY);
+  int code = http.POST(body);
+  http.end();
+  return (code >= 200 && code < 300);
+}
+
+// -------------------------------------------------------------
 // 3. ฟังก์ชันส่งคำสั่งจริงขึ้น GitHub (รันบน Core 0 ใน Background)
 // -------------------------------------------------------------
 inline bool pushCurrentStateToCloud(const String& actionName) {
@@ -318,12 +380,24 @@ inline bool pushCurrentStateToCloud(const String& actionName) {
   commands["mode"] = cloud_mode;
   commands["target_temp"] = cloud_target_temp;
 
-  // คงสถานะเซนเซอร์ Telemetry ของบอร์ดรีเลย์ไว้
-  JsonObject telemetry = rootDoc["telemetry"].to<JsonObject>();
-  telemetry["temperature"] = cloud_temp;
-  telemetry["humidity"] = cloud_hum;
-  telemetry["rssi"] = WiFi.RSSI();
-  telemetry["last_seen"] = nowIso;
+  // คงสถานะเซนเซอร์ Telemetry จริงของบอร์ดรีเลย์ไว้ (ไม่นำเวลาของจอไปทับ last_seen ของบอร์ดรีเลย์)
+  bool restoredTele = false;
+  if (cachedRelayTelemetryJson.length() > 0) {
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument teleDoc;
+    #else
+      DynamicJsonDocument teleDoc(1024);
+    #endif
+    if (!deserializeJson(teleDoc, cachedRelayTelemetryJson)) {
+      rootDoc["telemetry"] = teleDoc;
+      restoredTele = true;
+    }
+  }
+  if (!restoredTele) {
+    JsonObject telemetry = rootDoc["telemetry"].to<JsonObject>();
+    telemetry["temperature"] = cloud_temp;
+    telemetry["humidity"] = cloud_hum;
+  }
 
   // รายงานสถานะจอภาพ
   JsonObject displayObj = rootDoc["display"].to<JsonObject>();
@@ -423,6 +497,10 @@ inline bool pushCurrentStateToCloud(const String& actionName) {
   }
 
   http.end();
+
+  // บันทึกคำสั่งสัมผัสหน้าจอลง ESP32-S3 Data Server ในวงแลนด้วย
+  pushEventToS3LocalServer("display_touch", actionName);
+
   return success;
 }
 
@@ -459,11 +537,23 @@ inline bool sendDisplayHeartbeat() {
   commands["mode"] = cloud_mode;
   commands["target_temp"] = cloud_target_temp;
 
-  JsonObject telemetry = rootDoc["telemetry"].to<JsonObject>();
-  telemetry["temperature"] = cloud_temp;
-  telemetry["humidity"] = cloud_hum;
-  telemetry["rssi"] = WiFi.RSSI();
-  telemetry["last_seen"] = nowIso;
+  bool restoredHbTele = false;
+  if (cachedRelayTelemetryJson.length() > 0) {
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument teleDoc;
+    #else
+      DynamicJsonDocument teleDoc(1024);
+    #endif
+    if (!deserializeJson(teleDoc, cachedRelayTelemetryJson)) {
+      rootDoc["telemetry"] = teleDoc;
+      restoredHbTele = true;
+    }
+  }
+  if (!restoredHbTele) {
+    JsonObject telemetry = rootDoc["telemetry"].to<JsonObject>();
+    telemetry["temperature"] = cloud_temp;
+    telemetry["humidity"] = cloud_hum;
+  }
 
   JsonObject displayObj = rootDoc["display"].to<JsonObject>();
   displayObj["online"] = true;

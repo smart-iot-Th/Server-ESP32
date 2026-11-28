@@ -25,7 +25,8 @@
 #define PIN_RELAY_1     4     // ขาควบคุม Relay 1
 #define PIN_RELAY_2     5     // ขาควบคุม Relay 2
 #define PIN_LED         2     // ขาไฟ LED บนบอร์ด ESP32 (Built-in LED ส่วนใหญ่คือ GPIO 2)
-#define PIN_DHT_SENSOR  15    // ขาต่อเซนเซอร์อุณหภูมิและความชื้น (ถ้ามี)
+#define PZEM_RX_PIN     18    // ต่อเข้าขา TX ของ PZEM-004T
+#define PZEM_TX_PIN     19    // ต่อเข้าขา RX ของ PZEM-004T
 
 // รีเลย์ทำงานแบบ Active LOW หรือ Active HIGH (บอร์ดรีเลย์ส่วนใหญ่เป็น Active LOW = ส่ง LOW คือเปิด)
 #define RELAY_ACTIVE_LOW true
@@ -39,5 +40,15 @@
 // ส่งข้อมูลเซนเซอร์และสถานะ (Telemetry) ขึ้นไปอัปเดตบน GitHub ทุกๆ 30 วินาที
 // (แนะนำ 30-60 วินาที เพื่อประหยัด GitHub API Rate Limit และไม่สร้าง commit ถี่เกินไป)
 #define PUSH_TELEMETRY_INTERVAL_MS  30000 
+
+// =============================================================================
+// การตั้งค่าเซิร์ฟเวอร์เก็บข้อมูลโลคอล ESP32-S3 (Local LAN Data Server)
+// ปิดไว้เป็น false เมื่อบอร์ดรีเลย์อยู่นอกสถานที่/ต่อเน็ตมือถือ
+// (ให้ส่งขึ้น GitHub Cloud data/state.json แล้วให้ ESP32-S3 ที่หอพักดึงลงมาเก็บอัตโนมัติ)
+// =============================================================================
+#define ENABLE_S3_LOCAL_SERVER      false
+#define S3_SERVER_URL               "http://192.168.1.200"
+#define S3_API_KEY                  "s3iot-e2c5b36126e00bb2"
+#define S3_DEVICE_ID                "esp32-relay-x4"
 
 #endif // CONFIG_H
