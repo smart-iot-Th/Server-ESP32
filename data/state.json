@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": false,
+    "relay1": true,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -14,7 +14,7 @@
     "current": 0.178,
     "power": 40.5,
     "energy": 0.008,
-    "frequency": 50.0,
+    "frequency": 50,
     "pf": 0.94,
     "pzem_valid": true,
     "rssi": -68,
@@ -24,7 +24,7 @@
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-11-28T19:51:19Z"
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-11-28T19:51:52.447Z"
   }
 }
