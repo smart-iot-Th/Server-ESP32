@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": false,
+    "relay1": true,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -18,8 +18,8 @@
     "ip_address": "192.168.1.116"
   },
   "meta": {
-    "version": "1.0.0",
-    "updated_by": "ESP32_Device",
-    "updated_at": "2026-11-28T18:52:05Z"
+    "version": "1.1.0",
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-11-28T18:52:42.845Z"
   }
 }
