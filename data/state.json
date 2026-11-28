@@ -1,9 +1,9 @@
 {
   "commands": {
-    "relay1": true,
-    "relay2": true,
-    "relay3": true,
-    "relay4": true,
+    "relay1": false,
+    "relay2": false,
+    "relay3": false,
+    "relay4": false,
     "led": false,
     "test_relays": false,
     "mode": "manual",
@@ -19,7 +19,7 @@
   },
   "meta": {
     "version": "1.0.0",
-    "updated_by": "ESP32_Device",
-    "updated_at": "2026-11-28T18:27:33Z"
+    "updated_by": "web_dashboard",
+    "updated_at": "2026-11-28T18:27:43.931Z"
   }
 }
