@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": false,
+    "relay1": true,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -24,7 +24,7 @@
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-11-28T19:49:47Z"
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-11-28T19:50:31.677Z"
   }
 }
