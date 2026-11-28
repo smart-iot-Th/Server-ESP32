@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": false,
+    "relay1": true,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -19,7 +19,7 @@
   },
   "meta": {
     "version": "1.0.0",
-    "updated_by": "ESP32_Device",
-    "updated_at": "2026-11-28T14:51:34Z"
+    "updated_by": "web_dashboard",
+    "updated_at": "2026-11-28T14:51:56.617Z"
   }
 }
