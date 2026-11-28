@@ -10,16 +10,16 @@
     "target_temp": 25
   },
   "telemetry": {
-    "temperature": 27.7,
-    "humidity": 64.4,
-    "rssi": -63,
-    "uptime_sec": 7028,
-    "last_seen": "2026-11-28T18:21:31Z",
+    "temperature": 26.8,
+    "humidity": 62.9,
+    "rssi": -65,
+    "uptime_sec": 7073,
+    "last_seen": "2026-11-28T18:22:16Z",
     "ip_address": "192.168.1.116"
   },
   "meta": {
     "version": "1.0.0",
     "updated_by": "ESP32_Device",
-    "updated_at": "2026-11-28T18:21:31Z"
+    "updated_at": "2026-11-28T18:22:16Z"
   }
 }
