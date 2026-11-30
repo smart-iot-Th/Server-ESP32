@@ -4,6 +4,8 @@
 *config.h.h
 *.env
 *.local
+**/.env.local.json
+**/node_modules/
 
 # IDE & Editor files
 .vscode/

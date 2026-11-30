@@ -14,6 +14,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <PZEM004T.h>
+#include <Preferences.h>
 #include <mbedtls/base64.h>
 #include <time.h>
 #include <esp_task_wdt.h>
@@ -54,7 +55,9 @@ PZEM004T pzem(SoftSerial, PZEM_RX_PIN, PZEM_TX_PIN);
 #endif
 
 // ตัวแปรจัดเก็บสถานะ
+Preferences relayPrefs;
 String currentFileSha = "";
+String lastCommandEtag = "";
 String cachedDisplayJson = "";
 String cachedCommandsJson = "";
 unsigned long lastPollTime = 0;
@@ -280,6 +283,26 @@ static bool currentHwR2 = false;
 static bool currentHwR3 = false;
 static bool currentHwR4 = false;
 
+void saveRelaysToNvs() {
+  relayPrefs.begin("relay_state", false);
+  relayPrefs.putBool("r1", stateRelay1);
+  relayPrefs.putBool("r2", stateRelay2);
+  relayPrefs.putBool("r3", stateRelay3);
+  relayPrefs.putBool("r4", stateRelay4);
+  relayPrefs.putString("mode", stateMode);
+  relayPrefs.end();
+}
+
+void loadRelaysFromNvs() {
+  relayPrefs.begin("relay_state", true);
+  stateRelay1 = relayPrefs.getBool("r1", false);
+  stateRelay2 = relayPrefs.getBool("r2", false);
+  stateRelay3 = relayPrefs.getBool("r3", false);
+  stateRelay4 = relayPrefs.getBool("r4", false);
+  stateMode   = relayPrefs.getString("mode", "manual");
+  relayPrefs.end();
+}
+
 void setupHardware() {
   // ตั้งค่าดึงขา GPIO 0 (Boot Strapping Pin) เป็น INPUT_PULLUP ป้องกันการลอย (Float) เวลาถอดสายโปรแกรม TX/RX
   pinMode(0, INPUT_PULLUP);
@@ -290,11 +313,16 @@ void setupHardware() {
   pinMode(PIN_RELAY_4, OUTPUT);
   pinMode(PIN_LED, OUTPUT);
 
-  // ตั้งค่าสถานะเริ่มต้น (ปิดทั้งหมด)
-  writeRelayPin(PIN_RELAY_1, false);
-  writeRelayPin(PIN_RELAY_2, false);
-  writeRelayPin(PIN_RELAY_3, false);
-  writeRelayPin(PIN_RELAY_4, false);
+  // กู้คืนสถานะรีเลย์ล่าสุดจาก NVS Flash (กันไฟดับแล้วสถานะหายก่อนต่อ Wi-Fi ติด)
+  loadRelaysFromNvs();
+  writeRelayPin(PIN_RELAY_1, stateRelay1);
+  currentHwR1 = stateRelay1;
+  writeRelayPin(PIN_RELAY_2, stateRelay2);
+  currentHwR2 = stateRelay2;
+  writeRelayPin(PIN_RELAY_3, stateRelay3);
+  currentHwR3 = stateRelay3;
+  writeRelayPin(PIN_RELAY_4, stateRelay4);
+  currentHwR4 = stateRelay4;
   digitalWrite(PIN_LED, LOW);
 }
 
@@ -457,16 +485,28 @@ void fetchCommandsFromGitHub() {
                "/contents/" + encodedPath + "?ref=" + GITHUB_BRANCH;
 
   http.begin(client, url);
+  const char* headerKeys[] = {"ETag"};
+  http.collectHeaders(headerKeys, 1);
   http.addHeader("User-Agent", "ESP32-GitHub-Client");
   http.addHeader("Accept", "application/vnd.github+json");
   if (strlen(GITHUB_TOKEN) > 0 && String(GITHUB_TOKEN) != "ghp_YOUR_PERSONAL_ACCESS_TOKEN_HERE") {
     http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
   }
+  if (lastCommandEtag.length() > 0 && currentFileSha.length() > 0) {
+    http.addHeader("If-None-Match", lastCommandEtag);
+  }
 
-  Serial.printf("\n[GitHub] กำลังดึงคำสั่งจาก: %s\n", GITHUB_FILE_PATH);
   int httpCode = http.GET();
 
+  if (httpCode == HTTP_CODE_NOT_MODIFIED) {
+    // 304 Not Modified: ไม่มีการเปลี่ยนแปลง ประหยัด RAM และไม่กินโควตา GitHub API (0 quota!)
+    http.end();
+    return;
+  }
+
   if (httpCode == HTTP_CODE_OK) {
+    String newEtag = http.header("ETag");
+    if (newEtag.length() > 0) lastCommandEtag = newEtag;
     String payload = http.getString();
 
     #if ARDUINOJSON_VERSION_MAJOR >= 7
@@ -541,9 +581,10 @@ void fetchCommandsFromGitHub() {
           runRelaySelfTest();
           stateTestRelays = false;
         } else {
-          // ส่งออกไปยังขาฮาร์ดแวร์ทันที
+          // ส่งออกไปยังขาฮาร์ดแวร์ทันที และบันทึกลง NVS Flash เมื่อมีการเปลี่ยนสถานะ
           applyHardwareOutputs();
           if (stateChanged) {
+            saveRelaysToNvs();
             pushToS3LocalServer("relay_state_change");
           }
         }
@@ -704,6 +745,7 @@ void pushTelemetryToGitHub() {
     #endif
     deserializeJson(resDoc, response);
     currentFileSha = resDoc["content"]["sha"].as<String>();
+    lastCommandEtag = ""; // รีเซ็ต ETag หลังอัปเดต Telemetry สำเร็จ
 
     Serial.println("[GitHub] ส่ง Telemetry สำเร็จ!");
     Serial.printf("  > New Commit SHA: %s\n", currentFileSha.substring(0, 7).c_str());
