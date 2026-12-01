@@ -4,18 +4,18 @@
     "relay2": false,
     "relay3": false,
     "relay4": false,
-    "led": false,
+    "led": true,
     "test_relays": false,
     "mode": "auto",
     "target_temp": 25
   },
   "telemetry": {
     "voltage": 239.6,
-    "current": 0.000,
-    "power": 0.0,
+    "current": 0,
+    "power": 0,
     "energy": 0.272,
-    "frequency": 50.0,
-    "pf": 0.00,
+    "frequency": 50,
+    "pf": 0,
     "pzem_valid": true,
     "rssi": -73,
     "uptime_sec": 100,
@@ -23,8 +23,8 @@
     "ip_address": "192.168.1.183"
   },
   "meta": {
-    "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-01T16:17:31Z"
+    "version": "1.0.0",
+    "updated_by": "web_dashboard",
+    "updated_at": "2026-12-01T16:18:06.795Z"
   }
 }
