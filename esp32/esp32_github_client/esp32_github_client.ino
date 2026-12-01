@@ -860,26 +860,46 @@ void loop() {
 
   unsigned long currentMillis = millis();
 
-  // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T อย่างต่อเนื่อง (แสดงผลทุก 2 วินาทีเมื่อมีเฟรมข้อมูลใหม่)
+  // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T พร้อมตัวกรองสัญญาณรบกวน EMI (Outlier/Glitch Filter)
   if (pzem.update()) {
     const PZEM004T::Measurements data = pzem.getData();
-    pzemVoltage   = isnan(data.voltage)   ? 0.0f : data.voltage;
-    pzemCurrent   = isnan(data.current)   ? 0.0f : data.current;
-    pzemPower     = isnan(data.power)     ? 0.0f : data.power;
-    pzemEnergy    = isnan(data.energy)    ? 0.0f : data.energy;
-    pzemFrequency = isnan(data.frequency) ? 0.0f : data.frequency;
-    pzemPf        = isnan(data.pf)        ? 0.0f : data.pf;
-    pzemValid     = true;
+    float v   = isnan(data.voltage)   ? 0.0f : data.voltage;
+    float a   = isnan(data.current)   ? 0.0f : data.current;
+    float w   = isnan(data.power)     ? 0.0f : data.power;
+    float kwh = isnan(data.energy)    ? 0.0f : data.energy;
+    float hz  = isnan(data.frequency) ? 0.0f : data.frequency;
+    float pf  = isnan(data.pf)        ? 0.0f : data.pf;
 
-    if (currentMillis - lastPzemTime >= 2000) {
-      lastPzemTime = currentMillis;
-      Serial.println(F("\n--- PZEM measurements ---"));
-      Serial.print(F("Voltage     : ")); Serial.print(data.voltage, 1);   Serial.println(F(" V"));
-      Serial.print(F("Current     : ")); Serial.print(data.current, 3);   Serial.println(F(" A"));
-      Serial.print(F("Power       : ")); Serial.print(data.power, 1);     Serial.println(F(" W"));
-      Serial.print(F("Energy      : ")); Serial.print(data.energy, 3);    Serial.println(F(" kWh"));
-      Serial.print(F("Frequency   : ")); Serial.print(data.frequency, 1); Serial.println(F(" Hz"));
-      Serial.print(F("Power factor: ")); Serial.println(data.pf, 2);
+    // ตรวจสอบขอบเขตทางกายภาพของ PZEM-004T-100A (ป้องกันค่าพุ่งผิดปกติจาก EMI ตอนสับโหลดหนัก)
+    bool vOk   = (v >= 0.0f && v <= 300.0f) && (v == 0.0f || v >= 60.0f);
+    bool aOk   = (a >= 0.0f && a <= 100.0f);
+    bool wOk   = (w >= 0.0f && w <= 25000.0f) && (v == 0.0f || a < 0.1f || w <= (v * a + 80.0f));
+    bool kwhOk = (kwh >= 0.0f && kwh <= 99999.0f) && (!pzemValid || fabsf(kwh - pzemEnergy) <= 10.0f);
+    bool hzOk  = (hz == 0.0f || (hz >= 45.0f && hz <= 65.0f));
+    bool pfOk  = (pf >= 0.0f && pf <= 1.05f);
+
+    if (vOk && aOk && wOk && kwhOk && hzOk && pfOk) {
+      pzemVoltage   = v;
+      pzemCurrent   = a;
+      pzemPower     = w;
+      pzemEnergy    = kwh;
+      pzemFrequency = hz;
+      pzemPf        = pf;
+      pzemValid     = true;
+
+      if (currentMillis - lastPzemTime >= 2000) {
+        lastPzemTime = currentMillis;
+        Serial.println(F("\n--- PZEM measurements ---"));
+        Serial.print(F("Voltage     : ")); Serial.print(pzemVoltage, 1);   Serial.println(F(" V"));
+        Serial.print(F("Current     : ")); Serial.print(pzemCurrent, 3);   Serial.println(F(" A"));
+        Serial.print(F("Power       : ")); Serial.print(pzemPower, 1);     Serial.println(F(" W"));
+        Serial.print(F("Energy      : ")); Serial.print(pzemEnergy, 3);    Serial.println(F(" kWh"));
+        Serial.print(F("Frequency   : ")); Serial.print(pzemFrequency, 1); Serial.println(F(" Hz"));
+        Serial.print(F("Power factor: ")); Serial.println(pzemPf, 2);
+      }
+    } else {
+      Serial.printf("[PZEM] ⚠️ กรองทิ้งเฟรม EMI ผิดปกติ: V=%.1f A=%.3f W=%.1f kWh=%.3f Hz=%.1f PF=%.2f\n",
+                    v, a, w, kwh, hz, pf);
     }
   } else if (currentMillis - lastPzemTime >= 2000) {
     lastPzemTime = currentMillis;
