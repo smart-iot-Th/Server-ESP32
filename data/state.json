@@ -4,7 +4,7 @@
     "relay2": false,
     "relay3": false,
     "relay4": false,
-    "led": true,
+    "led": false,
     "test_relays": false,
     "mode": "auto",
     "target_temp": 25
@@ -25,6 +25,6 @@
   "meta": {
     "version": "1.0.0",
     "updated_by": "web_dashboard",
-    "updated_at": "2026-12-01T16:25:11.074Z"
+    "updated_at": "2026-12-01T16:25:16.984Z"
   }
 }
