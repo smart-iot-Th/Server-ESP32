@@ -4,7 +4,7 @@
     "relay2": false,
     "relay3": false,
     "relay4": false,
-    "led": false,
+    "led": true,
     "test_relays": false,
     "mode": "auto",
     "target_temp": 25
@@ -23,8 +23,8 @@
     "ip_address": "192.168.1.183"
   },
   "meta": {
-    "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-01T16:21:17Z"
+    "version": "1.0.0",
+    "updated_by": "web_dashboard",
+    "updated_at": "2026-12-01T16:25:11.074Z"
   }
 }
