@@ -10,6 +10,8 @@
  */
 
 #include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
@@ -20,6 +22,7 @@
 #include <esp_task_wdt.h>
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
+#include "portal_ui.h"
 
 #define WDT_TIMEOUT_SEC 30
 
@@ -56,6 +59,22 @@ PZEM004T pzem(SoftSerial, PZEM_RX_PIN, PZEM_TX_PIN);
 
 // ตัวแปรจัดเก็บสถานะ
 Preferences relayPrefs;
+Preferences netPrefs;
+WebServer portalServer(80);
+DNSServer dnsServer;
+
+enum DeviceNetMode {
+  NET_MODE_CONFIG = 0,
+  NET_MODE_ONLINE = 1,
+  NET_MODE_OFFLINE = 2
+};
+
+DeviceNetMode activeNetMode = NET_MODE_CONFIG;
+String savedWifiSsid = "";
+String savedWifiPass = "";
+bool bootCountCleared = false;
+unsigned long pendingSwitchToOnlineAt = 0;
+
 String currentFileSha = "";
 String lastCommandEtag = "";
 String cachedDisplayJson = "";
@@ -400,18 +419,39 @@ void runRelaySelfTest() {
 // =============================================================================
 // เชื่อมต่อ WiFi & NTP
 // =============================================================================
+void syncNtpTime() {
+  configTime(0, 0, ntpServer1, ntpServer2);
+  Serial.print("[NTP] กำลังซิงค์เวลามาตรฐาน");
+  struct tm timeinfo;
+  int ntpTries = 0;
+  while (!getLocalTime(&timeinfo, 250) && ntpTries < 16) {
+    esp_task_wdt_reset();
+    Serial.print(".");
+    ntpTries++;
+  }
+  if (ntpTries < 16) {
+    Serial.println(" สำเร็จ!");
+  } else {
+    Serial.println(" รอซิงค์ในรอบถัดไป");
+  }
+}
+
 void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) return;
 
-  Serial.printf("[WiFi] กำลังเชื่อมต่อไปยัง SSID: %s ", WIFI_SSID);
+  const char* targetSsid = (savedWifiSsid.length() > 0) ? savedWifiSsid.c_str() : WIFI_SSID;
+  const char* targetPass = (savedWifiSsid.length() > 0) ? savedWifiPass.c_str() : WIFI_PASSWORD;
+
+  Serial.printf("[WiFi] กำลังเชื่อมต่อไปยัง SSID: %s ", targetSsid);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
+  WiFi.persistent(false);
   WiFi.setSleep(false); // ปิด Modem Sleep เพื่อให้รับส่งข้อมูลเสถียร ไม่หลุดบ่อย
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(targetSsid, targetPass);
 
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 40) {
+    esp_task_wdt_reset();
     delay(250);
     // ไฟ LED กะพริบเร็วขณะกำลังเชื่อมต่อ Wi-Fi (สังเกตได้แม้ไม่ได้ต่อ Serial Monitor)
     digitalWrite(PIN_LED, (attempts % 2 == 0) ? HIGH : LOW);
@@ -423,20 +463,7 @@ void connectWiFi() {
     Serial.println("\n[WiFi] เชื่อมต่อสำเร็จ!");
     Serial.printf("[WiFi] IP Address: %s | RSSI: %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
-    // ซิงค์เวลาจาก NTP Server และรอสั้นๆ เพื่อให้ Timestamp แรกถูกต้อง
-    configTime(0, 0, ntpServer1, ntpServer2);
-    Serial.print("[NTP] กำลังซิงค์เวลามาตรฐาน");
-    struct tm timeinfo;
-    int ntpTries = 0;
-    while (!getLocalTime(&timeinfo, 250) && ntpTries < 16) {
-      Serial.print(".");
-      ntpTries++;
-    }
-    if (ntpTries < 16) {
-      Serial.println(" สำเร็จ!");
-    } else {
-      Serial.println(" รอซิงค์ในรอบถัดไป");
-    }
+    syncNtpTime();
 
     // กระพริบ 3 ครั้งสั้นๆ แสดงว่าเชื่อมต่อ Wi-Fi สำเร็จสมบูรณ์แล้ว
     for (int i = 0; i < 3; i++) {
@@ -787,6 +814,270 @@ void initWatchdog() {
 }
 
 // =============================================================================
+// ระบบ Config Mode (AP + Captive Portal), Offline Mode และ Dual Reset (D2 LED)
+// =============================================================================
+void blinkD2ResetConfirm() {
+  Serial.println("[Reset] ยืนยันการรีเซ็ตด้วยไฟ D2 (กะพริบรัว 10 ครั้ง + ติดค้าง 1 วิ)");
+  for (int i = 0; i < 10; i++) {
+    esp_task_wdt_reset();
+    digitalWrite(PIN_LED, HIGH);
+    delay(65);
+    digitalWrite(PIN_LED, LOW);
+    delay(65);
+  }
+  digitalWrite(PIN_LED, HIGH);
+  delay(1000);
+  esp_task_wdt_reset();
+  digitalWrite(PIN_LED, LOW);
+}
+
+void clearNetConfigToPortal() {
+  netPrefs.begin("net_cfg", false);
+  netPrefs.putString("mode", "config");
+  netPrefs.putString("ssid", "");
+  netPrefs.putString("pass", "");
+  netPrefs.putInt("boot_cnt", 0);
+  netPrefs.end();
+}
+
+void triggerFactoryConfigReset() {
+  clearNetConfigToPortal();
+  blinkD2ResetConfirm();
+  Serial.println("[Reset] รีสตาร์ทเข้าสู่ Config Mode...");
+  delay(150);
+  ESP.restart();
+}
+
+void handleCaptiveRedirect() {
+  portalServer.sendHeader("Location", "http://192.168.4.1/", true);
+  portalServer.send(302, "text/plain", "");
+}
+
+void startConfigPortalMode() {
+  activeNetMode = NET_MODE_CONFIG;
+  pendingSwitchToOnlineAt = 0;
+
+  WiFi.disconnect(true, true);
+  delay(100);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  WiFi.softAP("SmartPower-Setup");
+  IPAddress apIp = WiFi.softAPIP();
+  dnsServer.start(53, "*", apIp);
+
+  portalServer.stop();
+  portalServer.on("/", HTTP_GET, []() {
+    portalServer.send_P(200, "text/html", PORTAL_CONFIG_HTML);
+  });
+  portalServer.on("/generate_204", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/hotspot-detect.html", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/fwlink", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/connecttest.txt", HTTP_GET, handleCaptiveRedirect);
+  portalServer.onNotFound([]() {
+    portalServer.send_P(200, "text/html", PORTAL_CONFIG_HTML);
+  });
+
+  // สแกน Wi-Fi พร้อมตัดชื่อซ้ำและเรียงจาก RSSI แรง/เสถียรสุดไปอ่อนสุด
+  portalServer.on("/api/scan", HTTP_GET, []() {
+    esp_task_wdt_reset();
+    int n = WiFi.scanNetworks(false, false);
+    struct NetItem { String ssid; int32_t rssi; bool open; };
+    std::vector<NetItem> items;
+
+    for (int i = 0; i < n; i++) {
+      String s = WiFi.SSID(i);
+      if (s.length() == 0) continue;
+      int32_t r = WiFi.RSSI(i);
+      bool isOpen = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+      bool found = false;
+      for (auto &it : items) {
+        if (it.ssid == s) {
+          if (r > it.rssi) { it.rssi = r; it.open = isOpen; }
+          found = true;
+          break;
+        }
+      }
+      if (!found) items.push_back({s, r, isOpen});
+    }
+    WiFi.scanDelete();
+
+    std::sort(items.begin(), items.end(), [](const NetItem& a, const NetItem& b) {
+      return a.rssi > b.rssi;
+    });
+
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument doc;
+    #else
+      DynamicJsonDocument doc(2048);
+    #endif
+    JsonArray arr = doc.to<JsonArray>();
+    int limit = items.size() > 15 ? 15 : items.size();
+    for (int i = 0; i < limit; i++) {
+      JsonObject obj = arr.add<JsonObject>();
+      obj["ssid"] = items[i].ssid;
+      obj["rssi"] = items[i].rssi;
+      obj["open"] = items[i].open;
+    }
+    String out;
+    serializeJson(arr, out);
+    portalServer.send(200, "application/json", out);
+  });
+
+  // ทดสอบเชื่อมต่อ Wi-Fi จริงก่อนปิด Config Mode
+  portalServer.on("/api/connect", HTTP_POST, []() {
+    if (!portalServer.hasArg("plain")) {
+      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"Missing JSON\"}");
+      return;
+    }
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument doc;
+    #else
+      DynamicJsonDocument doc(512);
+    #endif
+    if (deserializeJson(doc, portalServer.arg("plain"))) {
+      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
+      return;
+    }
+    String ssid = doc["ssid"] | "";
+    String pass = doc["password"] | "";
+    ssid.trim();
+    if (ssid.length() == 0) {
+      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"กรุณาระบุชื่อ Wi-Fi\"}");
+      return;
+    }
+
+    Serial.printf("[Config] ทดสอบเชื่อมต่อ Wi-Fi: %s\n", ssid.c_str());
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    unsigned long startMs = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - startMs < 10000)) {
+      esp_task_wdt_reset();
+      dnsServer.processNextRequest();
+      delay(100);
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      savedWifiSsid = ssid;
+      savedWifiPass = pass;
+      netPrefs.begin("net_cfg", false);
+      netPrefs.putString("mode", "online");
+      netPrefs.putString("ssid", savedWifiSsid);
+      netPrefs.putString("pass", savedWifiPass);
+      netPrefs.putInt("boot_cnt", 0);
+      netPrefs.end();
+
+      String ipStr = WiFi.localIP().toString();
+      String res = "{\"ok\":true,\"ip\":\"" + ipStr + "\"}";
+      portalServer.send(200, "application/json", res);
+      pendingSwitchToOnlineAt = millis() + 3800;
+      Serial.printf("[Config] เชื่อมต่อสำเร็จ (%s) เตรียมปิดหน้า Config เข้าสู่ Online Mode\n", ipStr.c_str());
+    } else {
+      WiFi.disconnect(false);
+      portalServer.send(200, "application/json", "{\"ok\":false,\"error\":\"ไม่สามารถเชื่อมต่อ Wi-Fi ได้ (รหัสผ่านผิดหรือสัญญาณอ่อน)\"}");
+      Serial.println("[Config] ทดสอบเชื่อมต่อไม่สำเร็จ");
+    }
+  });
+
+  // เลือกโหมด Offline
+  portalServer.on("/api/set-offline", HTTP_POST, []() {
+    netPrefs.begin("net_cfg", false);
+    netPrefs.putString("mode", "offline");
+    netPrefs.putInt("boot_cnt", 0);
+    netPrefs.end();
+    portalServer.send(200, "application/json", "{\"ok\":true}");
+    Serial.println("[Config] บันทึกโหมด Offline กำลังรีบูต...");
+    delay(600);
+    ESP.restart();
+  });
+
+  portalServer.begin();
+  Serial.printf("[Config Mode] เปิด AP: SmartPower-Setup | http://%s\n", apIp.toString().c_str());
+}
+
+void startOfflinePortalMode() {
+  activeNetMode = NET_MODE_OFFLINE;
+  WiFi.disconnect(true, true);
+  delay(100);
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  WiFi.softAP("SmartPower-Offline");
+  IPAddress apIp = WiFi.softAPIP();
+  dnsServer.start(53, "*", apIp);
+
+  portalServer.stop();
+  portalServer.on("/", HTTP_GET, []() {
+    portalServer.send_P(200, "text/html", PORTAL_OFFLINE_HTML);
+  });
+  portalServer.on("/generate_204", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/hotspot-detect.html", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/fwlink", HTTP_GET, handleCaptiveRedirect);
+  portalServer.onNotFound([]() {
+    portalServer.send_P(200, "text/html", PORTAL_OFFLINE_HTML);
+  });
+
+  portalServer.on("/api/live", HTTP_GET, []() {
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument doc;
+    #else
+      DynamicJsonDocument doc(384);
+    #endif
+    doc["v"] = serialized(String(pzemVoltage, 1));
+    doc["a"] = serialized(String(pzemCurrent, 3));
+    doc["w"] = serialized(String(pzemPower, 1));
+    doc["e"] = serialized(String(pzemEnergy, 3));
+    doc["f"] = serialized(String(pzemFrequency, 1));
+    doc["pf"] = serialized(String(pzemPf, 2));
+    doc["valid"] = pzemValid;
+    doc["r1"] = stateRelay1;
+    doc["r2"] = stateRelay2;
+    doc["r3"] = stateRelay3;
+    doc["r4"] = stateRelay4;
+    doc["uptime"] = millis() / 1000;
+    String out;
+    serializeJson(doc, out);
+    portalServer.send(200, "application/json", out);
+  });
+
+  portalServer.on("/api/relay", HTTP_POST, []() {
+    if (!portalServer.hasArg("plain")) {
+      portalServer.send(400, "application/json", "{\"ok\":false}");
+      return;
+    }
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument doc;
+    #else
+      DynamicJsonDocument doc(256);
+    #endif
+    if (deserializeJson(doc, portalServer.arg("plain"))) {
+      portalServer.send(400, "application/json", "{\"ok\":false}");
+      return;
+    }
+    if (!doc["all"].isNull()) {
+      bool st = doc["all"].as<bool>();
+      stateRelay1 = st; stateRelay2 = st; stateRelay3 = st; stateRelay4 = st;
+    } else {
+      int ch = doc["ch"] | 0;
+      bool st = doc["state"] | false;
+      if (ch == 1) stateRelay1 = st;
+      else if (ch == 2) stateRelay2 = st;
+      else if (ch == 3) stateRelay3 = st;
+      else if (ch == 4) stateRelay4 = st;
+    }
+    applyHardwareOutputs();
+    saveRelaysToNvs();
+    portalServer.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  portalServer.on("/api/reset-mode", HTTP_POST, []() {
+    portalServer.send(200, "application/json", "{\"ok\":true}");
+    delay(300);
+    triggerFactoryConfigReset();
+  });
+
+  portalServer.begin();
+  Serial.printf("[Offline Mode] เปิด AP: SmartPower-Offline | http://%s\n", apIp.toString().c_str());
+}
+
+// =============================================================================
 // Arduino Setup & Main Loop
 // =============================================================================
 void setup() {
@@ -800,7 +1091,7 @@ void setup() {
   Serial.begin(115200);
 
   Serial.println("\n==========================================");
-  Serial.println("   ESP32 GitHub Cloud Client เริ่มทำงาน    ");
+  Serial.println("   ESP32 Smart Power IoT (Multi-Mode)     ");
   Serial.println("==========================================");
 
   // 4. ติดตั้งฮาร์ดแวร์รีเลย์, GPIO 0 Pullup และเซนเซอร์วัดพลังงาน PZEM-004T
@@ -810,19 +1101,39 @@ void setup() {
   // 5. ติดตั้งระบบ Watchdog Timer ป้องกันค้าง
   initWatchdog();
 
-  // 6. เชื่อมต่อ Wi-Fi
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
-  WiFi.setSleep(false);
-  connectWiFi();
+  // 6. ตรวจสอบการกด EN ย้ำ 3 ครั้ง (Triple-Reset) และโหลดโหมดที่บันทึกไว้ใน NVS
+  netPrefs.begin("net_cfg", false);
+  int bootCnt = netPrefs.getInt("boot_cnt", 0) + 1;
+  netPrefs.putInt("boot_cnt", bootCnt);
+  String savedMode = netPrefs.getString("mode", "config");
+  savedWifiSsid = netPrefs.getString("ssid", "");
+  savedWifiPass = netPrefs.getString("pass", "");
+  netPrefs.end();
 
-  // 7. ดึงคำสั่งครั้งแรกทันทีที่เปิดเครื่อง
-  fetchCommandsFromGitHub();
+  if (bootCnt >= 3) {
+    Serial.println("[Reset] ตรวจพบการกด EN ย้ำ 3 ครั้ง -> รีเซ็ตกลับ Config Mode!");
+    clearNetConfigToPortal();
+    blinkD2ResetConfirm();
+    bootCountCleared = true;
+    savedMode = "config";
+  }
 
-  // 8. ส่งรายงานตัว Heartbeat ครั้งแรกทันทีเพื่อให้หน้าเว็บขึ้นออนไลน์
-  if (ENABLE_AUTO_TELEMETRY_PUSH) {
-    pushTelemetryToGitHub();
+  // 7. เปิดทำงานตามโหมดที่เลือกไว้
+  if (savedMode == "online") {
+    activeNetMode = NET_MODE_ONLINE;
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.persistent(false);
+    WiFi.setSleep(false);
+    connectWiFi();
+    fetchCommandsFromGitHub();
+    if (ENABLE_AUTO_TELEMETRY_PUSH) {
+      pushTelemetryToGitHub();
+    }
+  } else if (savedMode == "offline") {
+    startOfflinePortalMode();
+  } else {
+    startConfigPortalMode();
   }
 }
 
@@ -830,38 +1141,82 @@ void loop() {
   // รีเซ็ต Watchdog Timer เสมอ
   esp_task_wdt_reset();
 
-  // ไฟสถานะชีวจิต Heartbeat LED (กระพริบสั้นๆ แสดงการทำงานเมื่อต่อแค่ไฟเลี้ยง ไม่ได้ต่อจอ Serial Monitor)
-  static unsigned long lastHeartbeatLed = 0;
-  if (WiFi.status() == WL_CONNECTED) {
-    unsigned long now = millis();
-    if (now - lastHeartbeatLed >= 2500) {
-      lastHeartbeatLed = now;
-      if (!stateLed) { // หากไม่ได้สั่งเปิดไฟค้างไว้จากหน้าเว็บ ให้กะพริบจังหวะชีพจร
+  unsigned long currentMillis = millis();
+
+  // เคลียร์ตัวนับ EN Triple-Reset หลังจากบอร์ดทำงานนิ่งเกิน 6 วินาที
+  if (!bootCountCleared && currentMillis >= 6000) {
+    netPrefs.begin("net_cfg", false);
+    netPrefs.putInt("boot_cnt", 0);
+    netPrefs.end();
+    bootCountCleared = true;
+  }
+
+  // ตรวจจับการกดปุ่ม BOOT (GPIO 0) ค้างไว้ 5 วินาที เพื่อรีเซ็ตกลับ Config Mode พร้อมไฟ D2 แสดงผล
+  static unsigned long bootHoldStart = 0;
+  static unsigned long lastResetBlink = 0;
+  if (digitalRead(0) == LOW) {
+    if (bootHoldStart == 0) {
+      bootHoldStart = currentMillis;
+      Serial.println("[Reset] กดปุ่ม BOOT ค้าง... กดต่อให้ครบ 5 วินาทีเพื่อรีเซ็ตกลับ Config Mode");
+    }
+    if (currentMillis - lastResetBlink >= 120) {
+      lastResetBlink = currentMillis;
+      digitalWrite(PIN_LED, !digitalRead(PIN_LED));
+    }
+    if (currentMillis - bootHoldStart >= 5000) {
+      triggerFactoryConfigReset();
+    }
+    delay(20);
+    return;
+  } else {
+    if (bootHoldStart != 0) {
+      bootHoldStart = 0;
+      digitalWrite(PIN_LED, LOW);
+    }
+  }
+
+  // ถ้า Config Mode ต่อ Wi-Fi สำเร็จแล้ว ให้ปิด AP และเข้าสู่โหมด Online ปกติ
+  if (activeNetMode == NET_MODE_CONFIG && pendingSwitchToOnlineAt > 0 && currentMillis >= pendingSwitchToOnlineAt) {
+    pendingSwitchToOnlineAt = 0;
+    Serial.println("[Config] ปิดหน้า Config และเข้าสู่โหมด Online เต็มรูปแบบ...");
+    portalServer.stop();
+    dnsServer.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);
+    activeNetMode = NET_MODE_ONLINE;
+    syncNtpTime();
+    fetchCommandsFromGitHub();
+    if (ENABLE_AUTO_TELEMETRY_PUSH) {
+      pushTelemetryToGitHub();
+    }
+  }
+
+  // จัดการ Web Portal ในโหมด Config หรือ Offline
+  if (activeNetMode == NET_MODE_CONFIG || activeNetMode == NET_MODE_OFFLINE) {
+    dnsServer.processNextRequest();
+    portalServer.handleClient();
+
+    // ไฟ D2 แสดงสถานะโหมด Config (กะพริบ 0.5 วิ) หรือ Offline (กะพริบสั้นทุก 2 วิ)
+    static unsigned long lastPortalLed = 0;
+    if (activeNetMode == NET_MODE_CONFIG) {
+      if (currentMillis - lastPortalLed >= 500) {
+        lastPortalLed = currentMillis;
+        digitalWrite(PIN_LED, !digitalRead(PIN_LED));
+      }
+    } else {
+      if (currentMillis - lastPortalLed >= 2000) {
+        lastPortalLed = currentMillis;
         digitalWrite(PIN_LED, HIGH);
-        delay(25);
-        digitalWrite(PIN_LED, LOW);
-        delay(60);
-        digitalWrite(PIN_LED, HIGH);
-        delay(25);
+        delay(35);
         digitalWrite(PIN_LED, LOW);
       }
     }
   }
 
-  // ตรวจสอบและเชื่อมต่อ WiFi ซ้ำหากหลุด
-  if (WiFi.status() != WL_CONNECTED) {
-    static unsigned long lastWifiReconnect = 0;
-    if (millis() - lastWifiReconnect >= 10000) {
-      lastWifiReconnect = millis();
-      Serial.println("[WiFi] หลุดการเชื่อมต่อ กำลังเชื่อมต่อใหม่อัตโนมัติ...");
-      connectWiFi();
-    }
-  }
-
-  unsigned long currentMillis = millis();
-
   // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T พร้อมตัวกรองสัญญาณรบกวน EMI (Outlier/Glitch Filter)
-  if (pzem.update()) {
+  if (activeNetMode != NET_MODE_CONFIG && pzem.update()) {
     const PZEM004T::Measurements data = pzem.getData();
     float v   = isnan(data.voltage)   ? 0.0f : data.voltage;
     float a   = isnan(data.current)   ? 0.0f : data.current;
@@ -901,7 +1256,7 @@ void loop() {
       Serial.printf("[PZEM] ⚠️ กรองทิ้งเฟรม EMI ผิดปกติ: V=%.1f A=%.3f W=%.1f kWh=%.3f Hz=%.1f PF=%.2f\n",
                     v, a, w, kwh, hz, pf);
     }
-  } else if (currentMillis - lastPzemTime >= 2000) {
+  } else if (activeNetMode != NET_MODE_CONFIG && (currentMillis - lastPzemTime >= 2000)) {
     lastPzemTime = currentMillis;
     if (!pzem.isBusy()) {
       Serial.print(F("Read failed: "));
@@ -909,17 +1264,41 @@ void loop() {
     }
   }
 
-  // รอบดึงคำสั่ง (Polling Commands)
-  if (currentMillis - lastPollTime >= POLL_COMMANDS_INTERVAL_MS) {
-    lastPollTime = currentMillis;
-    fetchCommandsFromGitHub();
+  // งานเฉพาะโหมด Online (GitHub Cloud + Heartbeat + Reconnect)
+  if (activeNetMode == NET_MODE_ONLINE) {
+    static unsigned long lastHeartbeatLed = 0;
+    if (WiFi.status() == WL_CONNECTED) {
+      if (currentMillis - lastHeartbeatLed >= 2500) {
+        lastHeartbeatLed = currentMillis;
+        if (!stateLed) {
+          digitalWrite(PIN_LED, HIGH);
+          delay(25);
+          digitalWrite(PIN_LED, LOW);
+          delay(60);
+          digitalWrite(PIN_LED, HIGH);
+          delay(25);
+          digitalWrite(PIN_LED, LOW);
+        }
+      }
+    } else {
+      static unsigned long lastWifiReconnect = 0;
+      if (currentMillis - lastWifiReconnect >= 10000) {
+        lastWifiReconnect = currentMillis;
+        Serial.println("[WiFi] หลุดการเชื่อมต่อ กำลังเชื่อมต่อใหม่อัตโนมัติ...");
+        connectWiFi();
+      }
+    }
+
+    if (currentMillis - lastPollTime >= POLL_COMMANDS_INTERVAL_MS) {
+      lastPollTime = currentMillis;
+      fetchCommandsFromGitHub();
+    }
+
+    if (ENABLE_AUTO_TELEMETRY_PUSH && (currentMillis - lastTelemetryTime >= PUSH_TELEMETRY_INTERVAL_MS)) {
+      lastTelemetryTime = currentMillis;
+      pushTelemetryToGitHub();
+    }
   }
 
-  // รอบส่งสถานะเซนเซอร์ (Push Telemetry - ทำงานเฉพาะเมื่อเปิด ENABLE_AUTO_TELEMETRY_PUSH)
-  if (ENABLE_AUTO_TELEMETRY_PUSH && (currentMillis - lastTelemetryTime >= PUSH_TELEMETRY_INTERVAL_MS)) {
-    lastTelemetryTime = currentMillis;
-    pushTelemetryToGitHub();
-  }
-
-  delay(50);
+  delay(20);
 }
