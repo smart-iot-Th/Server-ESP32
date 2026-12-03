@@ -251,8 +251,11 @@ bool pollPzemMeasurements(bool waitForFrame = false) {
   if (updated) {
     return ingestPzemData(pzem.getData(), true);
   } else if (waitForFrame) {
-    Serial.print(F("Read failed: "));
-    Serial.println(PZEM004T::errorToString(pzem.getLastError()));
+    PZEM004T::Error err = pzem.getLastError();
+    if (err != PZEM004T::Error::NONE) {
+      Serial.print(F("Read failed: "));
+      Serial.println(PZEM004T::errorToString(err));
+    }
   }
   return false;
 }
@@ -535,9 +538,14 @@ void fetchCommandsFromGitHub() {
 
   WiFiClientSecure client;
   client.setInsecure(); // ไม่ตรวจ Root CA เพื่อความยืดหยุ่นบนไมโครคอนโทรลเลอร์
-  client.setTimeout(10); // จำกัด Timeout 10 วินาที ป้องกันโปรแกรมค้าง
+  client.setTimeout(12); // จำกัด Timeout 12 วินาที ป้องกันโปรแกรมค้าง
+  client.setHandshakeTimeout(10);
 
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(12000);
+  http.setReuse(false);
+
   String cleanRepo = GITHUB_REPO;
   cleanRepo.trim();
   cleanRepo.replace(" ", "-"); // แปลงเว้นวรรคเป็น - ป้องกันข้อผิดพลาด
@@ -546,19 +554,29 @@ void fetchCommandsFromGitHub() {
   String url = String("https://api.github.com/repos/") + GITHUB_OWNER + "/" + cleanRepo + 
                "/contents/" + encodedPath + "?ref=" + GITHUB_BRANCH;
 
-  http.begin(client, url);
-  const char* headerKeys[] = {"ETag"};
-  http.collectHeaders(headerKeys, 1);
-  http.addHeader("User-Agent", "ESP32-GitHub-Client");
-  http.addHeader("Accept", "application/vnd.github+json");
-  if (strlen(GITHUB_TOKEN) > 0 && String(GITHUB_TOKEN) != "ghp_YOUR_PERSONAL_ACCESS_TOKEN_HERE") {
-    http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
-  }
-  if (lastCommandEtag.length() > 0 && currentFileSha.length() > 0) {
-    http.addHeader("If-None-Match", lastCommandEtag);
-  }
+  int httpCode = -1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    esp_task_wdt_reset();
+    http.begin(client, url);
+    const char* headerKeys[] = {"ETag"};
+    http.collectHeaders(headerKeys, 1);
+    http.addHeader("User-Agent", "ESP32-GitHub-Client");
+    http.addHeader("Accept", "application/vnd.github+json");
+    if (strlen(GITHUB_TOKEN) > 0 && String(GITHUB_TOKEN) != "ghp_YOUR_PERSONAL_ACCESS_TOKEN_HERE") {
+      http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
+    }
+    if (lastCommandEtag.length() > 0 && currentFileSha.length() > 0) {
+      http.addHeader("If-None-Match", lastCommandEtag);
+    }
 
-  int httpCode = http.GET();
+    httpCode = http.GET();
+    if (httpCode >= 0) break;
+    http.end();
+    client.stop();
+    if (attempt == 0) {
+      delay(400);
+    }
+  }
 
   if (httpCode == HTTP_CODE_NOT_MODIFIED) {
     // 304 Not Modified: ไม่มีการเปลี่ยนแปลง ประหยัด RAM และไม่กินโควตา GitHub API (0 quota!)
@@ -749,38 +767,47 @@ void pushTelemetryToGitHub() {
   meta["updated_by"] = "ESP32_Relay_Device";
   meta["updated_at"] = nowIso;
 
-  // แปลงเป็น JSON String และเข้ารหัส Base64
-  String jsonOutput;
-  serializeJsonPretty(rootDoc, jsonOutput);
-  String encodedOutput = base64Encode(jsonOutput);
-
-  // สร้าง Payload สำหรับ GitHub PUT Request (ระบุบอทและข้อความ [skip ci] [silent] ป้องกันอีเมลเตือน 100%)
-  #if ARDUINOJSON_VERSION_MAJOR >= 7
-    JsonDocument putDoc;
-  #else
-    DynamicJsonDocument putDoc(8192);
-  #endif
-
-  putDoc["message"] = "ESP32: Update telemetry & heartbeat (" + nowIso + ") [skip ci] [silent] [no-notify]";
-  JsonObject committer = putDoc["committer"].to<JsonObject>();
-  committer["name"] = "github-actions[bot]";
-  committer["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
-  JsonObject author = putDoc["author"].to<JsonObject>();
-  author["name"] = "github-actions[bot]";
-  author["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
-
-  putDoc["content"] = encodedOutput;
-  putDoc["sha"] = currentFileSha;
-  putDoc["branch"] = GITHUB_BRANCH;
-
+  // แปลงเป็น JSON String และเข้ารหัส Base64 แล้วคืนหน่วยความจำทันทีก่อนเปิด TLS (ลดปัญหา HTTP -1)
   String putPayload;
-  serializeJson(putDoc, putPayload);
+  {
+    String jsonOutput;
+    serializeJsonPretty(rootDoc, jsonOutput);
+    rootDoc.clear();
+    String encodedOutput = base64Encode(jsonOutput);
+    jsonOutput = "";
+
+    // สร้าง Payload สำหรับ GitHub PUT Request (ระบุบอทและข้อความ [skip ci] [silent] ป้องกันอีเมลเตือน 100%)
+    #if ARDUINOJSON_VERSION_MAJOR >= 7
+      JsonDocument putDoc;
+    #else
+      DynamicJsonDocument putDoc(8192);
+    #endif
+
+    putDoc["message"] = "ESP32: Update telemetry & heartbeat (" + nowIso + ") [skip ci] [silent] [no-notify]";
+    JsonObject committer = putDoc["committer"].to<JsonObject>();
+    committer["name"] = "github-actions[bot]";
+    committer["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
+    JsonObject author = putDoc["author"].to<JsonObject>();
+    author["name"] = "github-actions[bot]";
+    author["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
+
+    putDoc["content"] = encodedOutput;
+    putDoc["sha"] = currentFileSha;
+    putDoc["branch"] = GITHUB_BRANCH;
+
+    serializeJson(putDoc, putPayload);
+  }
 
   WiFiClientSecure client;
   client.setInsecure();
-  client.setTimeout(10); // จำกัด Timeout 10 วินาที ป้องกันค้าง
+  client.setTimeout(12); // จำกัด Timeout 12 วินาที ป้องกันค้าง
+  client.setHandshakeTimeout(10);
 
   HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(12000);
+  http.setReuse(false);
+
   String cleanRepo = GITHUB_REPO;
   cleanRepo.trim();
   cleanRepo.replace(" ", "-");
@@ -789,14 +816,25 @@ void pushTelemetryToGitHub() {
   String url = String("https://api.github.com/repos/") + GITHUB_OWNER + "/" + cleanRepo + 
                "/contents/" + encodedPath;
 
-  http.begin(client, url);
-  http.addHeader("User-Agent", "ESP32-GitHub-Client");
-  http.addHeader("Accept", "application/vnd.github+json");
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
-
   Serial.println("\n[GitHub] กำลังส่ง Telemetry & Heartbeat ขึ้น GitHub...");
-  int httpCode = http.PUT(putPayload);
+  int httpCode = -1;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    esp_task_wdt_reset();
+    http.begin(client, url);
+    http.addHeader("User-Agent", "ESP32-GitHub-Client");
+    http.addHeader("Accept", "application/vnd.github+json");
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
+
+    httpCode = http.PUT(putPayload);
+    if (httpCode >= 0) break;
+    http.end();
+    client.stop();
+    if (attempt == 0) {
+      Serial.println("[GitHub] TLS ชั่วคราวไม่ตอบสนอง กำลังลองส่งซ้ำอัตโนมัติ...");
+      delay(400);
+    }
+  }
 
   if (httpCode == HTTP_CODE_OK || httpCode == 201) {
     String response = http.getString();
@@ -1319,8 +1357,11 @@ void loop() {
   } else if (activeNetMode != NET_MODE_CONFIG && (currentMillis - lastPzemTime >= 2000)) {
     lastPzemTime = currentMillis;
     if (!pzem.isBusy()) {
-      Serial.print(F("Read failed: "));
-      Serial.println(PZEM004T::errorToString(pzem.getLastError()));
+      PZEM004T::Error err = pzem.getLastError();
+      if (err != PZEM004T::Error::NONE) {
+        Serial.print(F("Read failed: "));
+        Serial.println(PZEM004T::errorToString(err));
+      }
     }
   }
 
