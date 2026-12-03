@@ -90,6 +90,7 @@ String cachedCommandsJson = "";
 unsigned long lastPollTime = 0;
 unsigned long lastTelemetryTime = 0;
 unsigned long lastPzemTime = 0;
+unsigned long lastPzemValidMs = 0;
 unsigned long s3SeqCounter = 0;
 bool isFirstCommandFetch = true;
 
@@ -219,6 +220,7 @@ bool ingestPzemData(const PZEM004T::Measurements& data, bool printLog) {
     pzemFrequency = hz;
     pzemPf        = pf;
     pzemValid     = true;
+    lastPzemValidMs = millis();
 
     if (printLog) {
       Serial.println(F("\n--- PZEM measurements ---"));
@@ -1361,6 +1363,16 @@ void loop() {
       if (err != PZEM004T::Error::NONE) {
         Serial.print(F("Read failed: "));
         Serial.println(PZEM004T::errorToString(err));
+        // หากเซนเซอร์ Timeout ต่อเนื่องเกิน 12 วินาที (ไฟ AC ดับหลังเคยอ่านค่าได้) ให้เคลียร์ค่าเป็น 0.0V ทันทีเพื่อแจ้งเตือนไฟดับ
+        if (pzemValid && (currentMillis - lastPzemValidMs >= 12000)) {
+          pzemVoltage   = 0.0f;
+          pzemCurrent   = 0.0f;
+          pzemPower     = 0.0f;
+          pzemFrequency = 0.0f;
+          pzemPf        = 0.0f;
+          pzemValid     = false;
+          Serial.println(F("[PZEM] ⚠️ ไม่ได้รับไฟ AC เกิน 12 วินาที -> รีเซ็ตสถานะเป็น 0.0V (Power Outage)"));
+        }
       }
     }
   }
