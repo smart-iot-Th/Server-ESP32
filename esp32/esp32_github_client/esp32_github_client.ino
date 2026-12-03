@@ -19,6 +19,7 @@
 #include <Preferences.h>
 #include <mbedtls/base64.h>
 #include <time.h>
+#include <esp_system.h>
 #include <esp_task_wdt.h>
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
@@ -74,6 +75,13 @@ String savedWifiSsid = "";
 String savedWifiPass = "";
 bool bootCountCleared = false;
 unsigned long pendingSwitchToOnlineAt = 0;
+
+// สถานะทดสอบเชื่อมต่อ Wi-Fi แบบไม่บล็อกใน Config Mode (0=idle, 1=connecting, 2=connected, 3=failed)
+uint8_t cfgConnectState = 0;
+unsigned long cfgConnectStartMs = 0;
+unsigned long cfgConnectTriggerAt = 0;
+String cfgTargetSsid = "";
+String cfgTargetPass = "";
 
 String currentFileSha = "";
 String lastCommandEtag = "";
@@ -187,34 +195,61 @@ void initPzemSensor() {
   }
 }
 
+// ตัวกรองสัญญาณรบกวน EMI กลางสำหรับ PZEM-004T-100A (ใช้ร่วมกันทั้งใน loop และก่อนส่งขึ้น GitHub)
+bool ingestPzemData(const PZEM004T::Measurements& data, bool printLog) {
+  float v   = isnan(data.voltage)   ? 0.0f : data.voltage;
+  float a   = isnan(data.current)   ? 0.0f : data.current;
+  float w   = isnan(data.power)     ? 0.0f : data.power;
+  float kwh = isnan(data.energy)    ? 0.0f : data.energy;
+  float hz  = isnan(data.frequency) ? 0.0f : data.frequency;
+  float pf  = isnan(data.pf)        ? 0.0f : data.pf;
+
+  bool vOk   = (v >= 0.0f && v <= 300.0f) && (v == 0.0f || v >= 60.0f);
+  bool aOk   = (a >= 0.0f && a <= 100.0f);
+  bool wOk   = (w >= 0.0f && w <= 25000.0f) && (v == 0.0f || a < 0.1f || w <= (v * a + 80.0f));
+  bool kwhOk = (kwh >= 0.0f && kwh <= 99999.0f) && (!pzemValid || fabsf(kwh - pzemEnergy) <= 10.0f);
+  bool hzOk  = (hz == 0.0f || (hz >= 45.0f && hz <= 65.0f));
+  bool pfOk  = (pf >= 0.0f && pf <= 1.05f);
+
+  if (vOk && aOk && wOk && kwhOk && hzOk && pfOk) {
+    pzemVoltage   = v;
+    pzemCurrent   = a;
+    pzemPower     = w;
+    pzemEnergy    = kwh;
+    pzemFrequency = hz;
+    pzemPf        = pf;
+    pzemValid     = true;
+
+    if (printLog) {
+      Serial.println(F("\n--- PZEM measurements ---"));
+      Serial.print(F("Voltage     : ")); Serial.print(pzemVoltage, 1);   Serial.println(F(" V"));
+      Serial.print(F("Current     : ")); Serial.print(pzemCurrent, 3);   Serial.println(F(" A"));
+      Serial.print(F("Power       : ")); Serial.print(pzemPower, 1);     Serial.println(F(" W"));
+      Serial.print(F("Energy      : ")); Serial.print(pzemEnergy, 3);    Serial.println(F(" kWh"));
+      Serial.print(F("Frequency   : ")); Serial.print(pzemFrequency, 1); Serial.println(F(" Hz"));
+      Serial.print(F("Power factor: ")); Serial.println(pzemPf, 2);
+    }
+    return true;
+  } else {
+    Serial.printf("[PZEM] ⚠️ กรองทิ้งเฟรม EMI ผิดปกติ: V=%.1f A=%.3f W=%.1f kWh=%.3f Hz=%.1f PF=%.2f\n",
+                  v, a, w, kwh, hz, pf);
+    return false;
+  }
+}
+
 bool pollPzemMeasurements(bool waitForFrame = false) {
   bool updated = pzem.update();
   if (!updated && waitForFrame) {
     unsigned long startWait = millis();
     while (!updated && (millis() - startWait < 350)) {
+      esp_task_wdt_reset();
       delay(5);
       updated = pzem.update();
     }
   }
 
   if (updated) {
-    const PZEM004T::Measurements data = pzem.getData();
-    pzemVoltage   = isnan(data.voltage)   ? 0.0f : data.voltage;
-    pzemCurrent   = isnan(data.current)   ? 0.0f : data.current;
-    pzemPower     = isnan(data.power)     ? 0.0f : data.power;
-    pzemEnergy    = isnan(data.energy)    ? 0.0f : data.energy;
-    pzemFrequency = isnan(data.frequency) ? 0.0f : data.frequency;
-    pzemPf        = isnan(data.pf)        ? 0.0f : data.pf;
-    pzemValid     = true;
-
-    Serial.println(F("\n--- PZEM measurements ---"));
-    Serial.print(F("Voltage     : ")); Serial.print(data.voltage, 1);   Serial.println(F(" V"));
-    Serial.print(F("Current     : ")); Serial.print(data.current, 3);   Serial.println(F(" A"));
-    Serial.print(F("Power       : ")); Serial.print(data.power, 1);     Serial.println(F(" W"));
-    Serial.print(F("Energy      : ")); Serial.print(data.energy, 3);    Serial.println(F(" kWh"));
-    Serial.print(F("Frequency   : ")); Serial.print(data.frequency, 1); Serial.println(F(" Hz"));
-    Serial.print(F("Power factor: ")); Serial.println(data.pf, 2);
-    return true;
+    return ingestPzemData(pzem.getData(), true);
   } else if (waitForFrame) {
     Serial.print(F("Read failed: "));
     Serial.println(PZEM004T::errorToString(pzem.getLastError()));
@@ -853,9 +888,27 @@ void handleCaptiveRedirect() {
   portalServer.send(302, "text/plain", "");
 }
 
+void handleAppleCaptiveCheck() {
+  if (activeNetMode == NET_MODE_CONFIG && cfgConnectState == 2) {
+    portalServer.send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
+    return;
+  }
+  handleCaptiveRedirect();
+}
+
+void handleAndroidCaptiveCheck() {
+  if (activeNetMode == NET_MODE_CONFIG && cfgConnectState == 2) {
+    portalServer.send(204, "text/plain", "");
+    return;
+  }
+  handleCaptiveRedirect();
+}
+
 void startConfigPortalMode() {
   activeNetMode = NET_MODE_CONFIG;
   pendingSwitchToOnlineAt = 0;
+  cfgConnectState = 0;
+  cfgConnectTriggerAt = 0;
 
   WiFi.disconnect(true, true);
   delay(100);
@@ -869,9 +922,12 @@ void startConfigPortalMode() {
   portalServer.on("/", HTTP_GET, []() {
     portalServer.send_P(200, "text/html", PORTAL_CONFIG_HTML);
   });
-  portalServer.on("/generate_204", HTTP_GET, handleCaptiveRedirect);
-  portalServer.on("/hotspot-detect.html", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/generate_204", HTTP_GET, handleAndroidCaptiveCheck);
+  portalServer.on("/gen_204", HTTP_GET, handleAndroidCaptiveCheck);
+  portalServer.on("/hotspot-detect.html", HTTP_GET, handleAppleCaptiveCheck);
+  portalServer.on("/library/test/success.html", HTTP_GET, handleAppleCaptiveCheck);
   portalServer.on("/fwlink", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/ncsi.txt", HTTP_GET, handleCaptiveRedirect);
   portalServer.on("/connecttest.txt", HTTP_GET, handleCaptiveRedirect);
   portalServer.onNotFound([]() {
     portalServer.send_P(200, "text/html", PORTAL_CONFIG_HTML);
@@ -923,10 +979,10 @@ void startConfigPortalMode() {
     portalServer.send(200, "application/json", out);
   });
 
-  // ทดสอบเชื่อมต่อ Wi-Fi จริงก่อนปิด Config Mode
+  // เริ่มคำสั่งทดสอบเชื่อมต่อแบบไม่บล็อก (ตอบกลับ HTTP ทันทีก่อนสลับ Channel ป้องกันมือถือหลุดกลางคัน)
   portalServer.on("/api/connect", HTTP_POST, []() {
     if (!portalServer.hasArg("plain")) {
-      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"Missing JSON\"}");
+      portalServer.send(400, "application/json", "{\"started\":false,\"error\":\"Missing JSON\"}");
       return;
     }
     #if ARDUINOJSON_VERSION_MAJOR >= 7
@@ -935,45 +991,35 @@ void startConfigPortalMode() {
       DynamicJsonDocument doc(512);
     #endif
     if (deserializeJson(doc, portalServer.arg("plain"))) {
-      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid JSON\"}");
+      portalServer.send(400, "application/json", "{\"started\":false,\"error\":\"Invalid JSON\"}");
       return;
     }
     String ssid = doc["ssid"] | "";
     String pass = doc["password"] | "";
     ssid.trim();
     if (ssid.length() == 0) {
-      portalServer.send(400, "application/json", "{\"ok\":false,\"error\":\"กรุณาระบุชื่อ Wi-Fi\"}");
+      portalServer.send(400, "application/json", "{\"started\":false,\"error\":\"กรุณาระบุชื่อ Wi-Fi\"}");
       return;
     }
 
-    Serial.printf("[Config] ทดสอบเชื่อมต่อ Wi-Fi: %s\n", ssid.c_str());
-    WiFi.begin(ssid.c_str(), pass.c_str());
-    unsigned long startMs = millis();
-    while (WiFi.status() != WL_CONNECTED && (millis() - startMs < 10000)) {
-      esp_task_wdt_reset();
-      dnsServer.processNextRequest();
-      delay(100);
-    }
+    cfgTargetSsid = ssid;
+    cfgTargetPass = pass;
+    cfgConnectState = 1;
+    cfgConnectTriggerAt = millis() + 220; // รอส่ง HTTP Response ออกไปให้เสร็จก่อนเรียก WiFi.begin()
+    cfgConnectStartMs = millis();
+    portalServer.send(200, "application/json", "{\"started\":true}");
+  });
 
-    if (WiFi.status() == WL_CONNECTED) {
-      savedWifiSsid = ssid;
-      savedWifiPass = pass;
-      netPrefs.begin("net_cfg", false);
-      netPrefs.putString("mode", "online");
-      netPrefs.putString("ssid", savedWifiSsid);
-      netPrefs.putString("pass", savedWifiPass);
-      netPrefs.putInt("boot_cnt", 0);
-      netPrefs.end();
-
+  portalServer.on("/api/connect-status", HTTP_GET, []() {
+    if (cfgConnectState == 2) {
       String ipStr = WiFi.localIP().toString();
-      String res = "{\"ok\":true,\"ip\":\"" + ipStr + "\"}";
-      portalServer.send(200, "application/json", res);
-      pendingSwitchToOnlineAt = millis() + 3800;
-      Serial.printf("[Config] เชื่อมต่อสำเร็จ (%s) เตรียมปิดหน้า Config เข้าสู่ Online Mode\n", ipStr.c_str());
+      portalServer.send(200, "application/json", "{\"state\":\"connected\",\"ip\":\"" + ipStr + "\"}");
+    } else if (cfgConnectState == 3) {
+      portalServer.send(200, "application/json", "{\"state\":\"failed\"}");
+    } else if (cfgConnectState == 1) {
+      portalServer.send(200, "application/json", "{\"state\":\"connecting\"}");
     } else {
-      WiFi.disconnect(false);
-      portalServer.send(200, "application/json", "{\"ok\":false,\"error\":\"ไม่สามารถเชื่อมต่อ Wi-Fi ได้ (รหัสผ่านผิดหรือสัญญาณอ่อน)\"}");
-      Serial.println("[Config] ทดสอบเชื่อมต่อไม่สำเร็จ");
+      portalServer.send(200, "application/json", "{\"state\":\"idle\"}");
     }
   });
 
@@ -1008,8 +1054,12 @@ void startOfflinePortalMode() {
     portalServer.send_P(200, "text/html", PORTAL_OFFLINE_HTML);
   });
   portalServer.on("/generate_204", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/gen_204", HTTP_GET, handleCaptiveRedirect);
   portalServer.on("/hotspot-detect.html", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/library/test/success.html", HTTP_GET, handleCaptiveRedirect);
   portalServer.on("/fwlink", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/ncsi.txt", HTTP_GET, handleCaptiveRedirect);
+  portalServer.on("/connecttest.txt", HTTP_GET, handleCaptiveRedirect);
   portalServer.onNotFound([]() {
     portalServer.send_P(200, "text/html", PORTAL_OFFLINE_HTML);
   });
@@ -1062,6 +1112,7 @@ void startOfflinePortalMode() {
       else if (ch == 3) stateRelay3 = st;
       else if (ch == 4) stateRelay4 = st;
     }
+    esp_task_wdt_reset();
     applyHardwareOutputs();
     saveRelaysToNvs();
     portalServer.send(200, "application/json", "{\"ok\":true}");
@@ -1101,16 +1152,32 @@ void setup() {
   // 5. ติดตั้งระบบ Watchdog Timer ป้องกันค้าง
   initWatchdog();
 
-  // 6. ตรวจสอบการกด EN ย้ำ 3 ครั้ง (Triple-Reset) และโหลดโหมดที่บันทึกไว้ใน NVS
+  // 6. ตรวจสอบการกดปุ่ม EN ย้ำ 3 ครั้ง (นับเฉพาะ Hardware Reset / Power-On เท่านั้น ป้องกันรีเซ็ตเองตอนซอฟต์แวร์รีบูต)
+  esp_reset_reason_t rstReason = esp_reset_reason();
+  bool isHardwareReset = (rstReason == ESP_RST_POWERON || rstReason == ESP_RST_EXT);
+
   netPrefs.begin("net_cfg", false);
-  int bootCnt = netPrefs.getInt("boot_cnt", 0) + 1;
-  netPrefs.putInt("boot_cnt", bootCnt);
+  int bootCnt = netPrefs.getInt("boot_cnt", 0);
+  if (isHardwareReset) {
+    bootCnt += 1;
+    netPrefs.putInt("boot_cnt", bootCnt);
+  } else {
+    bootCnt = 0;
+    netPrefs.putInt("boot_cnt", 0);
+    bootCountCleared = true;
+  }
   String savedMode = netPrefs.getString("mode", "config");
   savedWifiSsid = netPrefs.getString("ssid", "");
   savedWifiPass = netPrefs.getString("pass", "");
   netPrefs.end();
 
-  if (bootCnt >= 3) {
+  if (bootCnt == 2) {
+    // กระพริบไฟ D2 สั้น 2 ครั้ง ให้รู้ว่ากด EN ครั้งที่ 2 แล้ว (กดอีกครั้งเดียวจะรีเซ็ต)
+    for (int i = 0; i < 2; i++) {
+      digitalWrite(PIN_LED, HIGH); delay(90);
+      digitalWrite(PIN_LED, LOW);  delay(90);
+    }
+  } else if (bootCnt >= 3) {
     Serial.println("[Reset] ตรวจพบการกด EN ย้ำ 3 ครั้ง -> รีเซ็ตกลับ Config Mode!");
     clearNetConfigToPortal();
     blinkD2ResetConfirm();
@@ -1143,8 +1210,8 @@ void loop() {
 
   unsigned long currentMillis = millis();
 
-  // เคลียร์ตัวนับ EN Triple-Reset หลังจากบอร์ดทำงานนิ่งเกิน 6 วินาที
-  if (!bootCountCleared && currentMillis >= 6000) {
+  // เคลียร์ตัวนับ EN Triple-Reset หลังจากบอร์ดทำงานนิ่งเกิน 4.5 วินาที
+  if (!bootCountCleared && currentMillis >= 4500) {
     netPrefs.begin("net_cfg", false);
     netPrefs.putInt("boot_cnt", 0);
     netPrefs.end();
@@ -1172,6 +1239,34 @@ void loop() {
     if (bootHoldStart != 0) {
       bootHoldStart = 0;
       digitalWrite(PIN_LED, LOW);
+    }
+  }
+
+  // จัดการการทดสอบเชื่อมต่อ Wi-Fi แบบไม่บล็อกในโหมด Config
+  if (activeNetMode == NET_MODE_CONFIG && cfgConnectState == 1) {
+    if (cfgConnectTriggerAt > 0 && currentMillis >= cfgConnectTriggerAt) {
+      cfgConnectTriggerAt = 0;
+      Serial.printf("[Config] เริ่มทดสอบเชื่อมต่อ Wi-Fi: %s\n", cfgTargetSsid.c_str());
+      WiFi.begin(cfgTargetSsid.c_str(), cfgTargetPass.c_str());
+    }
+    if (cfgConnectTriggerAt == 0) {
+      if (WiFi.status() == WL_CONNECTED) {
+        cfgConnectState = 2;
+        savedWifiSsid = cfgTargetSsid;
+        savedWifiPass = cfgTargetPass;
+        netPrefs.begin("net_cfg", false);
+        netPrefs.putString("mode", "online");
+        netPrefs.putString("ssid", savedWifiSsid);
+        netPrefs.putString("pass", savedWifiPass);
+        netPrefs.putInt("boot_cnt", 0);
+        netPrefs.end();
+        pendingSwitchToOnlineAt = currentMillis + 4200;
+        Serial.printf("[Config] เชื่อมต่อสำเร็จ (%s) เตรียมพับหน้า Config อัตโนมัติ...\n", WiFi.localIP().toString().c_str());
+      } else if (currentMillis - cfgConnectStartMs >= 11500) {
+        cfgConnectState = 3;
+        WiFi.disconnect(false);
+        Serial.println("[Config] ทดสอบเชื่อมต่อไม่สำเร็จ (Timeout)");
+      }
     }
   }
 
@@ -1215,46 +1310,11 @@ void loop() {
     }
   }
 
-  // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T พร้อมตัวกรองสัญญาณรบกวน EMI (Outlier/Glitch Filter)
+  // อัปเดตและอ่านค่าจากเซนเซอร์ PZEM-004T พร้อมตัวกรองสัญญาณรบกวน EMI กลาง
   if (activeNetMode != NET_MODE_CONFIG && pzem.update()) {
-    const PZEM004T::Measurements data = pzem.getData();
-    float v   = isnan(data.voltage)   ? 0.0f : data.voltage;
-    float a   = isnan(data.current)   ? 0.0f : data.current;
-    float w   = isnan(data.power)     ? 0.0f : data.power;
-    float kwh = isnan(data.energy)    ? 0.0f : data.energy;
-    float hz  = isnan(data.frequency) ? 0.0f : data.frequency;
-    float pf  = isnan(data.pf)        ? 0.0f : data.pf;
-
-    // ตรวจสอบขอบเขตทางกายภาพของ PZEM-004T-100A (ป้องกันค่าพุ่งผิดปกติจาก EMI ตอนสับโหลดหนัก)
-    bool vOk   = (v >= 0.0f && v <= 300.0f) && (v == 0.0f || v >= 60.0f);
-    bool aOk   = (a >= 0.0f && a <= 100.0f);
-    bool wOk   = (w >= 0.0f && w <= 25000.0f) && (v == 0.0f || a < 0.1f || w <= (v * a + 80.0f));
-    bool kwhOk = (kwh >= 0.0f && kwh <= 99999.0f) && (!pzemValid || fabsf(kwh - pzemEnergy) <= 10.0f);
-    bool hzOk  = (hz == 0.0f || (hz >= 45.0f && hz <= 65.0f));
-    bool pfOk  = (pf >= 0.0f && pf <= 1.05f);
-
-    if (vOk && aOk && wOk && kwhOk && hzOk && pfOk) {
-      pzemVoltage   = v;
-      pzemCurrent   = a;
-      pzemPower     = w;
-      pzemEnergy    = kwh;
-      pzemFrequency = hz;
-      pzemPf        = pf;
-      pzemValid     = true;
-
-      if (currentMillis - lastPzemTime >= 2000) {
-        lastPzemTime = currentMillis;
-        Serial.println(F("\n--- PZEM measurements ---"));
-        Serial.print(F("Voltage     : ")); Serial.print(pzemVoltage, 1);   Serial.println(F(" V"));
-        Serial.print(F("Current     : ")); Serial.print(pzemCurrent, 3);   Serial.println(F(" A"));
-        Serial.print(F("Power       : ")); Serial.print(pzemPower, 1);     Serial.println(F(" W"));
-        Serial.print(F("Energy      : ")); Serial.print(pzemEnergy, 3);    Serial.println(F(" kWh"));
-        Serial.print(F("Frequency   : ")); Serial.print(pzemFrequency, 1); Serial.println(F(" Hz"));
-        Serial.print(F("Power factor: ")); Serial.println(pzemPf, 2);
-      }
-    } else {
-      Serial.printf("[PZEM] ⚠️ กรองทิ้งเฟรม EMI ผิดปกติ: V=%.1f A=%.3f W=%.1f kWh=%.3f Hz=%.1f PF=%.2f\n",
-                    v, a, w, kwh, hz, pf);
+    bool shouldPrint = (currentMillis - lastPzemTime >= 2000);
+    if (ingestPzemData(pzem.getData(), shouldPrint) && shouldPrint) {
+      lastPzemTime = currentMillis;
     }
   } else if (activeNetMode != NET_MODE_CONFIG && (currentMillis - lastPzemTime >= 2000)) {
     lastPzemTime = currentMillis;
