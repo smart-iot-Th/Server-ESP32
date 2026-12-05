@@ -12,19 +12,19 @@
   "telemetry": {
     "voltage": 242.3,
     "current": 0.177,
-    "power": 40.7,
-    "energy": 2.453,
+    "power": 40.8,
+    "energy": 2.454,
     "frequency": 49.9,
     "pf": 0.95,
     "pzem_valid": true,
     "rssi": -59,
-    "uptime_sec": 22260,
-    "last_seen": "2026-12-05T23:12:24Z",
+    "uptime_sec": 22350,
+    "last_seen": "2026-12-05T23:13:54Z",
     "ip_address": "192.168.1.109"
   },
   "meta": {
     "version": "1.1.0",
     "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-05T23:12:24Z"
+    "updated_at": "2026-12-05T23:13:54Z"
   }
 }
