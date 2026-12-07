@@ -207,11 +207,11 @@ bool ingestPzemData(const PZEM004T::Measurements& data, bool printLog) {
   float pf  = isnan(data.pf)        ? 0.0f : data.pf;
 
   bool vOk   = (v >= 0.0f && v <= 300.0f) && (v == 0.0f || v >= 60.0f);
-  bool aOk   = (a >= 0.0f && a <= 100.0f);
-  bool wOk   = (w >= 0.0f && w <= 25000.0f) && (v == 0.0f || a < 0.1f || w <= (v * a + 80.0f));
+  bool aOk   = (a >= 0.0f && a <= 20.0f);
+  bool wOk   = (w >= 0.0f && w <= 4800.0f) && (v == 0.0f || a < 0.05f || w <= (v * a * 1.05f + 30.0f));
   bool kwhOk = (kwh >= 0.0f && kwh <= 99999.0f) && (!pzemValid || fabsf(kwh - pzemEnergy) <= 10.0f);
   bool hzOk  = (hz == 0.0f || (hz >= 45.0f && hz <= 65.0f));
-  bool pfOk  = (pf >= 0.0f && pf <= 1.05f);
+  bool pfOk  = (pf >= 0.0f && pf <= 1.05f) && !(w > 200.0f && pf < 0.05f);
 
   if (vOk && aOk && wOk && kwhOk && hzOk && pfOk) {
     pzemVoltage   = v;
