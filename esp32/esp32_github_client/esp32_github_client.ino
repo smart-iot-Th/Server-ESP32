@@ -89,6 +89,7 @@ String cachedDisplayJson = "";
 String cachedCommandsJson = "";
 unsigned long lastPollTime = 0;
 unsigned long lastTelemetryTime = 0;
+unsigned long lastS3PushTime = 0;
 unsigned long lastPzemTime = 0;
 unsigned long lastPzemValidMs = 0;
 unsigned long s3SeqCounter = 0;
@@ -280,6 +281,10 @@ bool pushToS3LocalServer(const char* eventType) {
 
   s3Doc["dev"] = S3_DEVICE_ID;
   s3Doc["seq"] = s3SeqCounter;
+  time_t nowEpoch = time(nullptr);
+  if (nowEpoch > 1704067200) {
+    s3Doc["ts"] = (long)nowEpoch;
+  }
   JsonObject data = s3Doc["data"].to<JsonObject>();
   data["event"] = eventType;
   data["voltage"] = serialized(String(pzemVoltage, 1));
@@ -865,9 +870,6 @@ void pushTelemetryToGitHub() {
   }
 
   http.end();
-
-  // ส่งข้อมูล Telemetry & สถานะรีเลย์เก็บลง ESP32-S3 Data Server ในวงแลนด้วย
-  pushToS3LocalServer("telemetry");
 }
 
 // =============================================================================
@@ -1410,6 +1412,12 @@ void loop() {
     if (ENABLE_AUTO_TELEMETRY_PUSH && (currentMillis - lastTelemetryTime >= PUSH_TELEMETRY_INTERVAL_MS)) {
       lastTelemetryTime = currentMillis;
       pushTelemetryToGitHub();
+    }
+
+    // ส่งข้อมูล Telemetry เข้า ESP32-S3 ในวงแลนแบบอิสระจาก GitHub (ทำงานได้แม้เน็ต/GitHub หลุดชั่วคราว)
+    if (ENABLE_S3_LOCAL_SERVER && WiFi.status() == WL_CONNECTED && (currentMillis - lastS3PushTime >= PUSH_TELEMETRY_INTERVAL_MS)) {
+      lastS3PushTime = currentMillis;
+      pushToS3LocalServer("telemetry");
     }
   }
 
