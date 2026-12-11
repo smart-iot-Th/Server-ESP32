@@ -25,7 +25,7 @@
 #include "soc/rtc_cntl_reg.h"
 #include "portal_ui.h"
 
-#define WDT_TIMEOUT_SEC 30
+#define WDT_TIMEOUT_SEC 45
 
 // ตรวจสอบไฟล์การตั้งค่า
 #if __has_include("config.h")
@@ -169,11 +169,14 @@ String base64Encode(const String& input) {
   return result;
 }
 
-// ฟังก์ชันสร้าง Timestamp รูปแบบ ISO 8601 (UTC)
+// ฟังก์ชันสร้าง Timestamp รูปแบบ ISO 8601 (UTC) — คืนค่าว่างหาก NTP ยังไม่ซิงค์ (ห้ามคืนวันที่เก่าหลอกระบบออฟไลน์)
 String getIsoTimestamp() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 1000)) {
-    return "2026-09-17T00:00:00Z";
+  if (!getLocalTime(&timeinfo, 500)) {
+    return "";
+  }
+  if (timeinfo.tm_year + 1900 < 2024) {
+    return "";
   }
   char buf[30];
   strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
@@ -545,12 +548,12 @@ void fetchCommandsFromGitHub() {
 
   WiFiClientSecure client;
   client.setInsecure(); // ไม่ตรวจ Root CA เพื่อความยืดหยุ่นบนไมโครคอนโทรลเลอร์
-  client.setTimeout(12); // จำกัด Timeout 12 วินาที ป้องกันโปรแกรมค้าง
-  client.setHandshakeTimeout(10);
+  client.setTimeout(8); // จำกัด Timeout 8 วินาที ป้องกัน WDT รีบูตบนสัญญาณ Wi-Fi อ่อน
+  client.setHandshakeTimeout(6);
 
   HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(12000);
+  http.setConnectTimeout(5000);
+  http.setTimeout(8000);
   http.setReuse(false);
 
   String cleanRepo = GITHUB_REPO;
@@ -706,6 +709,12 @@ void pushTelemetryToGitHub() {
   int currentRssi = WiFi.RSSI();
   unsigned long uptimeSec = millis() / 1000;
   String nowIso = getIsoTimestamp();
+  if (nowIso.length() == 0) {
+    esp_task_wdt_reset();
+    configTime(0, 0, ntpServer1, ntpServer2);
+    delay(200);
+    nowIso = getIsoTimestamp();
+  }
 
   #if ARDUINOJSON_VERSION_MAJOR >= 7
     JsonDocument rootDoc;
@@ -752,7 +761,9 @@ void pushTelemetryToGitHub() {
   telemetry["pzem_valid"] = pzemValid;
   telemetry["rssi"] = currentRssi;
   telemetry["uptime_sec"] = uptimeSec;
-  telemetry["last_seen"] = nowIso;
+  if (nowIso.length() > 0) {
+    telemetry["last_seen"] = nowIso;
+  }
   telemetry["ip_address"] = WiFi.localIP().toString();
 
   // คงสถานะจอภาพ ESP32_LVGL ไว้เสมอ (ถ้ามี) เพื่อไม่ให้สถานะหน้าจอหาย
@@ -772,48 +783,41 @@ void pushTelemetryToGitHub() {
   JsonObject meta = rootDoc["meta"].to<JsonObject>();
   meta["version"] = "1.1.0";
   meta["updated_by"] = "ESP32_Relay_Device";
-  meta["updated_at"] = nowIso;
+  if (nowIso.length() > 0) {
+    meta["updated_at"] = nowIso;
+  }
 
   // แปลงเป็น JSON String และเข้ารหัส Base64 แล้วคืนหน่วยความจำทันทีก่อนเปิด TLS (ลดปัญหา HTTP -1)
-  String putPayload;
+  String encodedOutput;
   {
     String jsonOutput;
     serializeJsonPretty(rootDoc, jsonOutput);
     rootDoc.clear();
-    String encodedOutput = base64Encode(jsonOutput);
+    encodedOutput = base64Encode(jsonOutput);
     jsonOutput = "";
+  }
 
-    // สร้าง Payload สำหรับ GitHub PUT Request (ระบุบอทและข้อความ [skip ci] [silent] ป้องกันอีเมลเตือน 100%)
+  auto buildPutPayload = [&](const String& shaVal) -> String {
     #if ARDUINOJSON_VERSION_MAJOR >= 7
       JsonDocument putDoc;
     #else
       DynamicJsonDocument putDoc(8192);
     #endif
-
-    putDoc["message"] = "ESP32: Update telemetry & heartbeat (" + nowIso + ") [skip ci] [silent] [no-notify]";
+    String tsLabel = nowIso.length() > 0 ? nowIso : ("uptime-" + String(uptimeSec) + "s");
+    putDoc["message"] = "ESP32: Update telemetry & heartbeat (" + tsLabel + ") [skip ci] [silent] [no-notify]";
     JsonObject committer = putDoc["committer"].to<JsonObject>();
     committer["name"] = "github-actions[bot]";
     committer["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
     JsonObject author = putDoc["author"].to<JsonObject>();
     author["name"] = "github-actions[bot]";
     author["email"] = "41898282+github-actions[bot]@users.noreply.github.com";
-
     putDoc["content"] = encodedOutput;
-    putDoc["sha"] = currentFileSha;
+    putDoc["sha"] = shaVal;
     putDoc["branch"] = GITHUB_BRANCH;
-
-    serializeJson(putDoc, putPayload);
-  }
-
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(12); // จำกัด Timeout 12 วินาที ป้องกันค้าง
-  client.setHandshakeTimeout(10);
-
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(12000);
-  http.setReuse(false);
+    String out;
+    serializeJson(putDoc, out);
+    return out;
+  };
 
   String cleanRepo = GITHUB_REPO;
   cleanRepo.trim();
@@ -823,35 +827,68 @@ void pushTelemetryToGitHub() {
   String url = String("https://api.github.com/repos/") + GITHUB_OWNER + "/" + cleanRepo + 
                "/contents/" + encodedPath;
 
-  Serial.println("\n[GitHub] กำลังส่ง Telemetry & Heartbeat ขึ้น GitHub...");
-  int httpCode = -1;
-  for (int attempt = 0; attempt < 2; attempt++) {
-    esp_task_wdt_reset();
-    http.begin(client, url);
-    http.addHeader("User-Agent", "ESP32-GitHub-Client");
-    http.addHeader("Accept", "application/vnd.github+json");
-    http.addHeader("Content-Type", "application/json");
-    http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
+  auto sendPutOnce = [&](const String& payloadToSend, String& respBody) -> int {
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(8); // จำกัด Timeout 8 วินาที ป้องกัน WDT รีบูตบนสัญญาณ Wi-Fi อ่อน
+    client.setHandshakeTimeout(6);
 
-    httpCode = http.PUT(putPayload);
-    if (httpCode >= 0) break;
-    http.end();
-    client.stop();
-    if (attempt == 0) {
-      Serial.println("[GitHub] TLS ชั่วคราวไม่ตอบสนอง กำลังลองส่งซ้ำอัตโนมัติ...");
-      delay(400);
+    HTTPClient http;
+    http.setConnectTimeout(5000);
+    http.setTimeout(8000);
+    http.setReuse(false);
+
+    int code = -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      esp_task_wdt_reset();
+      http.begin(client, url);
+      http.addHeader("User-Agent", "ESP32-GitHub-Client");
+      http.addHeader("Accept", "application/vnd.github+json");
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("Authorization", String("Bearer ") + GITHUB_TOKEN);
+
+      code = http.PUT(payloadToSend);
+      if (code >= 0) {
+        respBody = http.getString();
+        http.end();
+        break;
+      }
+      http.end();
+      client.stop();
+      if (attempt == 0) {
+        Serial.println("[GitHub] TLS ชั่วคราวไม่ตอบสนอง กำลังลองส่งซ้ำอัตโนมัติ...");
+        delay(400);
+      }
+    }
+    return code;
+  };
+
+  Serial.println("\n[GitHub] กำลังส่ง Telemetry & Heartbeat ขึ้น GitHub...");
+  String response = "";
+  int httpCode = sendPutOnce(buildPutPayload(currentFileSha), response);
+
+  // หากเกิด 409 Conflict ให้ดึง SHA ล่าสุดแล้วส่งซ้ำทันที 1 ครั้ง (ไม่รอข้ามรอบ 45 วินาที)
+  if (httpCode == 409) {
+    Serial.println("[GitHub] เกิด 409 Conflict! กำลังดึง SHA ล่าสุดและลองส่งซ้ำทันที...");
+    esp_task_wdt_reset();
+    currentFileSha = "";
+    lastCommandEtag = "";
+    fetchCommandsFromGitHub();
+    if (currentFileSha.length() > 0) {
+      response = "";
+      httpCode = sendPutOnce(buildPutPayload(currentFileSha), response);
     }
   }
 
   if (httpCode == HTTP_CODE_OK || httpCode == 201) {
-    String response = http.getString();
     #if ARDUINOJSON_VERSION_MAJOR >= 7
       JsonDocument resDoc;
     #else
       DynamicJsonDocument resDoc(4096);
     #endif
     deserializeJson(resDoc, response);
-    currentFileSha = resDoc["content"]["sha"].as<String>();
+    String nextSha = resDoc["content"]["sha"].as<String>();
+    if (nextSha.length() > 0) currentFileSha = nextSha;
     lastCommandEtag = ""; // รีเซ็ต ETag หลังอัปเดต Telemetry สำเร็จ
 
     Serial.println("[GitHub] ส่ง Telemetry สำเร็จ!");
@@ -859,17 +896,18 @@ void pushTelemetryToGitHub() {
     Serial.printf("  > PZEM: %.1fV | %.3fA | %.1fW | %.3fkWh | %.1fHz | PF:%.2f | RSSI: %ddBm | Uptime: %lus\n",
                   pzemVoltage, pzemCurrent, pzemPower, pzemEnergy, pzemFrequency, pzemPf, currentRssi, uptimeSec);
   } else {
-    Serial.printf("[GitHub] ส่งข้อมูลไม่สำเร็จ HTTP Code: %d\n", httpCode);
-    if (httpCode > 0) {
-      Serial.println(http.getString());
+    Serial.printf("[GitHub] ส่งข้อมูลไม่สำเร็จ HTTP Code: %d (จะลองใหม่ใน 12 วินาที)\n", httpCode);
+    if (httpCode > 0 && response.length() > 0) {
+      Serial.println(response);
     }
     if (httpCode == 409) {
-      Serial.println("[GitHub] เกิด Conflict! จะทำการดึงข้อมูล SHA ล่าสุดในรอบถัดไป");
       currentFileSha = ""; // รีเซ็ตเพื่อดึง SHA ใหม่
     }
+    // ตั้งเวลารอลองใหม่สั้นลงเป็น 12 วินาที แทนการรอเต็ม 45 วินาที
+    if (PUSH_TELEMETRY_INTERVAL_MS > 12000) {
+      lastTelemetryTime = millis() - (PUSH_TELEMETRY_INTERVAL_MS - 12000);
+    }
   }
-
-  http.end();
 }
 
 // =============================================================================
