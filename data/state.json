@@ -13,18 +13,18 @@
     "voltage": 240.4,
     "current": 0.174,
     "power": 39.8,
-    "energy": 9.044,
+    "energy": 9.045,
     "frequency": 50.0,
     "pf": 0.95,
     "pzem_valid": true,
     "rssi": -53,
-    "uptime_sec": 235200,
-    "last_seen": "2026-12-15T00:19:56Z",
+    "uptime_sec": 235245,
+    "last_seen": "2026-12-15T00:20:41Z",
     "ip_address": "192.168.1.196"
   },
   "meta": {
     "version": "1.1.0",
     "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-15T00:19:56Z"
+    "updated_at": "2026-12-15T00:20:41Z"
   }
 }
