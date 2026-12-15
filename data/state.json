@@ -17,14 +17,14 @@
     "frequency": 0.0,
     "pf": 0.00,
     "pzem_valid": false,
-    "rssi": -54,
-    "uptime_sec": 241880,
-    "last_seen": "2026-12-15T02:11:16Z",
+    "rssi": -53,
+    "uptime_sec": 241925,
+    "last_seen": "2026-12-15T02:12:01Z",
     "ip_address": "192.168.1.196"
   },
   "meta": {
     "version": "1.1.0",
     "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-15T02:11:16Z"
+    "updated_at": "2026-12-15T02:12:01Z"
   }
 }
