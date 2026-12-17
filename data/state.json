@@ -6,7 +6,7 @@
     "relay4": false,
     "led": false,
     "test_relays": false,
-    "mode": "auto",
+    "mode": "manual",
     "target_temp": 25
   },
   "telemetry": {
@@ -14,7 +14,7 @@
     "current": 0.178,
     "power": 41.1,
     "energy": 10.555,
-    "frequency": 50.0,
+    "frequency": 50,
     "pf": 0.96,
     "pzem_valid": true,
     "rssi": -64,
@@ -24,7 +24,7 @@
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-17T15:24:00Z"
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-12-17T15:25:02.312Z"
   }
 }
