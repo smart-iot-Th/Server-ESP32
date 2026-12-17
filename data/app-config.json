@@ -1,0 +1,42 @@
+{
+  "version": "8.0.0",
+  "updatedAt": "2026-12-17T16:12:03.647Z",
+  "updatedBy": "local-server",
+  "relayNames": {
+    "relay1": "อุปกรณ์ช่องที่ 1",
+    "relay2": "อุปกรณ์ช่องที่ 2",
+    "relay3": "อุปกรณ์ช่องที่ 3",
+    "relay4": "อุปกรณ์ช่องที่ 4"
+  },
+  "targets": {
+    "voltageMin": 200,
+    "voltageMax": 245,
+    "currentMax": 10,
+    "powerMax": 2200,
+    "energyMax": 100,
+    "freqMin": 49,
+    "freqMax": 51,
+    "pfMin": 0.7,
+    "tariffRate": 8
+  },
+  "schedules": [],
+  "timers": {},
+  "billing": {
+    "mode": "flat",
+    "tariffRate": 8,
+    "ftRate": 0.3972,
+    "billingDay": 1,
+    "baselineKwh": 0,
+    "baselineSetAt": 0
+  },
+  "safety": {
+    "autoCutoffEnabled": false,
+    "autoCutoffDelaySec": 30
+  },
+  "quietHours": {
+    "enabled": false,
+    "start": "23:00",
+    "end": "07:00",
+    "allowCritical": true
+  }
+}
