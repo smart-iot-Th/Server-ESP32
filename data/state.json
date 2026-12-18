@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": false,
+    "relay1": true,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -11,11 +11,11 @@
   },
   "telemetry": {
     "voltage": 238.5,
-    "current": 0.000,
-    "power": 0.0,
+    "current": 0,
+    "power": 0,
     "energy": 10.932,
     "frequency": 49.9,
-    "pf": 0.00,
+    "pf": 0,
     "pzem_valid": true,
     "rssi": -57,
     "uptime_sec": 17086,
@@ -24,7 +24,7 @@
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-18T04:14:42Z"
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-12-18T04:15:26.350Z"
   }
 }
