@@ -6,16 +6,16 @@
     "relay4": false,
     "led": false,
     "test_relays": false,
-    "mode": "manual",
+    "mode": "auto",
     "target_temp": 25
   },
   "telemetry": {
     "voltage": 238.7,
-    "current": 0.000,
-    "power": 0.0,
+    "current": 0,
+    "power": 0,
     "energy": 10.932,
-    "frequency": 50.0,
-    "pf": 0.00,
+    "frequency": 50,
+    "pf": 0,
     "pzem_valid": true,
     "rssi": -57,
     "uptime_sec": 17041,
@@ -24,7 +24,7 @@
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "ESP32_Relay_Device",
-    "updated_at": "2026-12-18T04:13:57Z"
+    "updated_by": "SmartPowerWebApp",
+    "updated_at": "2026-12-18T04:14:36.623Z"
   }
 }
