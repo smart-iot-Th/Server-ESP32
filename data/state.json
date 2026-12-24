@@ -1,6 +1,6 @@
 {
   "commands": {
-    "relay1": true,
+    "relay1": false,
     "relay2": false,
     "relay3": false,
     "relay4": false,
@@ -25,6 +25,6 @@
   "meta": {
     "version": "1.1.0",
     "updated_by": "SmartPowerWebApp",
-    "updated_at": "2026-12-24T16:17:03.612Z"
+    "updated_at": "2026-12-24T16:17:05.986Z"
   }
 }
