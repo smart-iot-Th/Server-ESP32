@@ -1,6 +1,6 @@
 {
   "version": "8.1.0",
-  "updatedAt": "2026-12-25T12:21:27.747Z",
+  "updatedAt": "2026-12-25T12:21:42.856Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -40,7 +40,7 @@
     "allowCritical": true
   },
   "offlineReminder": {
-    "enabled": false,
+    "enabled": true,
     "intervalMin": 30,
     "pausedUntil": 0,
     "respectQuietHours": true
