@@ -1,6 +1,6 @@
 {
   "version": "8.1.0",
-  "updatedAt": "2026-12-26T20:16:09.668Z",
+  "updatedAt": "2026-12-26T20:20:09.671Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -37,7 +37,8 @@
       "active": true,
       "label": "",
       "createdAt": "2026-12-26T20:14:41.535Z",
-      "lastOnKey": "2026-12-27 03:16"
+      "lastOnKey": "2026-12-27 03:16",
+      "lastOffKey": "2026-12-27 03:20"
     }
   ],
   "timers": {},
