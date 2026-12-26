@@ -1,6 +1,6 @@
 {
   "version": "8.1.0",
-  "updatedAt": "2026-12-26T20:13:09.669Z",
+  "updatedAt": "2026-12-26T20:14:49.535Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -19,7 +19,26 @@
     "pfMin": 0.7,
     "tariffRate": 8
   },
-  "schedules": [],
+  "schedules": [
+    {
+      "id": "7b8b37f2-efc9-4647-a388-be1e9bc1cef0",
+      "relay": "relay1",
+      "startTime": "03:16",
+      "endTime": "03:20",
+      "days": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "active": true,
+      "label": "",
+      "createdAt": "2026-12-26T20:14:41.535Z"
+    }
+  ],
   "timers": {},
   "billing": {
     "mode": "flat",
