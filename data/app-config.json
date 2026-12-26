@@ -1,6 +1,6 @@
 {
   "version": "8.1.0",
-  "updatedAt": "2026-12-25T12:21:42.856Z",
+  "updatedAt": "2026-12-26T20:08:02.061Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -20,7 +20,15 @@
     "tariffRate": 8
   },
   "schedules": [],
-  "timers": {},
+  "timers": {
+    "relay1": {
+      "relay": "relay1",
+      "targetState": false,
+      "executeAt": 1798315974052,
+      "durationSec": 300,
+      "createdAt": 1798315674052
+    }
+  },
   "billing": {
     "mode": "flat",
     "tariffRate": 8,
@@ -41,7 +49,7 @@
   },
   "offlineReminder": {
     "enabled": true,
-    "intervalMin": 30,
+    "intervalMin": 120,
     "pausedUntil": 0,
     "respectQuietHours": true
   }
