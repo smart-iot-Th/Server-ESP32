@@ -1,6 +1,6 @@
 {
   "version": "8.2.0",
-  "updatedAt": "2026-12-27T11:27:19.965Z",
+  "updatedAt": "2026-12-27T11:29:03.682Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -52,7 +52,7 @@
     "baselineSetAt": 0
   },
   "safety": {
-    "autoCutoffEnabled": false,
+    "autoCutoffEnabled": true,
     "autoCutoffDelaySec": 30
   },
   "quietHours": {
