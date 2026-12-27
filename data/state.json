@@ -10,21 +10,19 @@
     "target_temp": 25
   },
   "telemetry": {
-    "voltage": 0,
-    "current": 0,
-    "power": 0,
-    "energy": 0,
-    "frequency": 0,
-    "pf": 0,
-    "pzem_valid": false,
-    "rssi": -53,
-    "uptime_sec": 6,
-    "last_seen": "2026-12-27T10:09:45Z",
+    "voltage": 240.2,
+    "current": 0.000,
+    "power": 0.0,
+    "energy": 11.082,
+    "frequency": 50.0,
+    "pf": 0.00,
+    "pzem_valid": true,
+    "rssi": -49,
+    "uptime_sec": 53,
     "ip_address": "192.168.1.110"
   },
   "meta": {
     "version": "1.1.0",
-    "updated_by": "SmartPowerWebApp",
-    "updated_at": "2026-12-27T11:28:57.825Z"
+    "updated_by": "ESP32_Relay_Device"
   }
 }
