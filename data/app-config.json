@@ -1,6 +1,6 @@
 {
-  "version": "8.1.0",
-  "updatedAt": "2026-12-26T22:22:54.815Z",
+  "version": "8.2.0",
+  "updatedAt": "2026-12-27T11:26:42.330Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -34,11 +34,12 @@
         5,
         6
       ],
-      "active": true,
+      "active": false,
       "label": "",
       "createdAt": "2026-12-26T20:14:41.535Z",
       "lastOnKey": "2026-12-27 03:16",
-      "lastOffKey": "2026-12-27 03:20"
+      "lastOffKey": "2026-12-27 03:20",
+      "updatedAt": "2026-12-27T11:26:34.330Z"
     }
   ],
   "timers": {},
@@ -65,5 +66,14 @@
     "intervalMin": 120,
     "pausedUntil": 0,
     "respectQuietHours": true
+  },
+  "notificationPrefs": {
+    "outage": true,
+    "overload": true,
+    "powerQuality": true,
+    "offline": true,
+    "online": true,
+    "schedule": true,
+    "admin": true
   }
 }
