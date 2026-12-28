@@ -1,6 +1,6 @@
 {
   "version": "8.2.0",
-  "updatedAt": "2026-12-28T12:12:29.265Z",
+  "updatedAt": "2026-12-28T12:27:31.040Z",
   "updatedBy": "render-server",
   "relayNames": {
     "relay1": "อุปกรณ์ช่องที่ 1",
@@ -42,15 +42,7 @@
       "updatedAt": "2026-12-27T11:26:34.330Z"
     }
   ],
-  "timers": {
-    "relay1": {
-      "relay": "relay1",
-      "targetState": false,
-      "executeAt": 1798460841264,
-      "durationSec": 900,
-      "createdAt": 1798459941264
-    }
-  },
+  "timers": {},
   "billing": {
     "mode": "flat",
     "tariffRate": 8,
